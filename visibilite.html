@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fr-CA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Athabasca 3D · Visibilité et panache</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1130px;padding:3vw;background:#091722;color:#ecf6fb;font:15px/1.48 system-ui,sans-serif}a{color:#83dbff;text-underline-offset:4px}header,nav,.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:1px solid #284051;padding-bottom:18px}h1{font-size:clamp(25px,4.4vw,43px);line-height:1.05;letter-spacing:-.035em;margin:22px 0 9px}h2{font-size:22px;margin:10px 0}p{color:#b2c9d6;margin:8px 0 18px}select,button{border:1px solid #386079;border-radius:9px;padding:9px;background:#112e41;color:inherit;font:inherit}button{cursor:pointer;padding:6px 14px}button:disabled{opacity:.4}main{display:grid;grid-template-columns:1.2fr 1fr;gap:22px}article{min-width:0}section,figure{background:#102433;border:1px solid #294453;border-radius:14px;margin:0;padding:16px}figure{padding:0;overflow:hidden}figure img{display:block;width:100%;height:auto}figcaption{padding:12px;font-size:13px}strong{font-variant-numeric:tabular-nums}small{color:#aac3d3}#plots{cursor:crosshair;touch-action:pan-y}svg{display:block;width:100%;overflow:visible;margin:3px 0 8px}input{width:100%;accent-color:#89d7fc;margin:8px 0}.metric{display:flex;justify-content:space-between;gap:4px;font-size:14px}.ticks{display:flex;justify-content:space-between;color:#a5bbc9;font-size:12px}footer{margin:18px 0;color:#a5bbc9;font-size:13px}#action{display:inline-block;background:#9bdefa;color:#082234;padding:9px 15px;font-weight:600;border-radius:9px;text-decoration:none}#flag{color:#9ce1ff}#details{margin:16px 0}#source{color:#adc7d6;font-size:13px}#error{color:#ffbe96}#missing{padding:24px}#data[hidden],[hidden]{display:none!important}
+@media(max-width:780px){main{grid-template-columns:1fr;gap:14px}body{padding:16px}.metric{font-size:13px}header{font-size:14px}section{padding:12px}h2{font-size:18px}}
+</style></head>
+<body>
+<header><a href="./">Athabasca 3D</a><nav><a href="./visibilite.csv" download>Table horaire CSV</a><a href="https://github.com/tofunori/athabasca-glacier-3d/blob/main/docs/visibilite.md">Méthode ↗</a></nav></header>
+<h1>La fumée et la vue sur le glacier</h1>
+<p>Compare le panache modélisé aux crêtes visibles depuis le belvédère. Les photos servent à ajuster le rendu, sans modifier le dépôt cumulé.</p>
+<p id="error" role="status">Lecture des archives…</p>
+<main id="data" hidden>
+<section><div class="row"><select id="ep" aria-label="Épisode"></select><small>Heure de l’Alberta</small></div>
+<div class="row"><h2 id="clock"></h2><nav><button id="prev" aria-label="Heure précédente">←</button><button id="next" aria-label="Heure suivante">→</button></nav></div>
+<div id="plots"></div><input type="range" min="0" max="191" value="36" step="1" aria-label="Heure de la séquence" id="hour">
+<div id="ticks" class="ticks"></div>
+<small>Choisis une heure sur les courbes. Chaque graphique part de zéro et possède sa propre échelle. Les interruptions signalent une donnée absente.</small>
+</section>
+<article><figure><img id="photo" alt="Vue du glacier depuis la webcam du champ de glace Columbia"><div id="missing" hidden></div><figcaption id="caption"></figcaption></figure>
+<div id="details"><strong id="flag"></strong><p id="explain"></p><div id="source"></div></div>
+<nav><a id="action">Voir cette heure en 3D</a><a id="model">Modèle seul</a></nav>
+</article></main>
+<footer>Le contraste dépend aussi de l’éclairage, de la neige et des nuages. Une photo claire ne permet pas de calculer une concentration de PM₂,₅ ou un dépôt de carbone. Les heures indiquées proviennent de l’index des archives.</footer>
+<script type="module">
+const $=id=>document.getElementById(id), q=new URLSearchParams(location.search);
+const fmt=(n,d)=>Number(n).toLocaleString("fr-CA",{maximumFractionDigits:d});
+const names={"2023-06-11_18":"11–18 juin 2023","2021-08-12_19":"12–19 août 2021","2023-08-17_24":"17–24 août 2023","2023-08-26_0902":"26 août–2 sept. 2023","2024-07-22_29":"22–29 juillet 2024","2018-08-21_28":"21–28 août 2018"};
+const plots=[["PM₂,₅ des feux","µg/m³",7,"#ffbf7e",1],["ΔAOD à 580 nm","",8,"#ecc1fc",3],["Contraste des crêtes","",16,"#77d8ff",2],["Dépôt horaire","mg/m²/h",9,"#6ee6c0",2]];
+const pad=n=>String(n).padStart(2,"0");
+try{
+ const res=await fetch("./visibilite.csv");if(!res.ok)throw Error();
+ // The generated CSV schema has only controlled numeric and ASCII fields.
+ const lines=(await res.text()).trim().split(/\r?\n/).slice(1).map(x=>x.split(","));
+ if(lines.length!==1152||lines.some(x=>x.length!==18))throw Error();
+ for(const [id,label] of Object.entries(names))$("ep").add(new Option(label,id));
+ $("ep").value=Object.hasOwn(names,q.get("episode"))?q.get("episode"):"2023-06-11_18";
+ $("hour").value=q.has("t")?Math.round(Number(q.get("t"))):36;
+ const update=()=>{
+   const id=$("ep").value,t=+$("hour").value,rows=lines.filter(r=>r[0]===id),row=rows[t],demo=id.startsWith("2024");
+   const day=row[1].split("-").reverse().join("/"),when=day+" · "+pad(row[2])+" h";
+   $("clock").textContent=when;$("prev").disabled=t===0;$("next").disabled=t===191;
+   $("hour").setAttribute("aria-valuetext",when);
+   $("plots").innerHTML=plots.map(([label,unit,k,col,dec])=>{
+     const vals=rows.map(r=>r[k]===""?null:+r[k]),v=vals[t],max=k===16?1:Math.max(.001,...vals);
+     let d="",draw=false,points="";
+     vals.forEach((a,i)=>{if(a===null){draw=false;return}
+       const x=i*3,y=(58-54*a/max).toFixed(2);
+       d+=(draw?"L":"M")+x+" "+y;draw=true;
+       if(i===t||k===16)points+='<circle cx="'+x+'" cy="'+y+'" r="'+(i===t?4:1.55)+'" fill="'+col+'"/>';
+     });
+     return '<div class="metric"><span>'+label+(demo&&k===9?" fictif":"")+'</span><strong style="color:'+col+'">'+(v===null?"—":fmt(v,dec)+" "+unit)+'</strong></div>'+
+     '<svg aria-hidden="true" viewBox="0 0 573 61"><path d="'+Array.from({length:8},(_,i)=>"M"+i*72+" 0v58").join("")+'M0 58H573" stroke="#304759"/><path d="'+d+'" fill="none" stroke-width="2" stroke="'+col+'"/><path d="M'+t*3+' 0v60" stroke="white" stroke-opacity=".72"/>'+points+'</svg>';
+   }).join("");
+   $("ticks").innerHTML=rows.filter((_,i)=>i%24===0).map(r=>"<span>"+r[1].slice(8)+"</span>").join("")+"<span>·</span>";
+   const path=row[5],img=$("photo"),missing=$("missing");
+   img.hidden=true;missing.hidden=false;missing.textContent=path?"Chargement de la photo…":"Aucune photo pour cette heure.";
+   if(path){
+     const url="https://skaping.s3.gra.io.cloud.ovh.net/pursuit/columbia_icefield/"+path.replace(/\/([^/]+)$/,"/small/$1");
+     img.onload=()=>{if(img.src===url){img.hidden=false;missing.hidden=true}};
+     img.onerror=()=>{missing.textContent="Photo temporairement indisponible."};img.src=url;
+   }else{img.onload=null;img.onerror=null;img.removeAttribute("src")}
+   $("caption").textContent="Columbia Icefield · Pursuit / Skaping · "+when;
+   $("flag").textContent=({sans_photo:"Sans observation",ambigu:"Visibilité incertaine",faible_lumiere_ou_meteo:"Lumière faible ou météo défavorable",ciel_et_relief_nets:"Ciel bleu et relief visible"})[row[6]]||"Observation indisponible";
+   $("explain").textContent=(row[15]!==""?"Pixels bleus dans la bande de ciel · "+fmt(100*row[15],1)+" %. ":"")+
+      "Dépôt cumulé "+(demo?"fictif":"modélisé")+" · "+fmt(row[10],2)+" mg/m².";
+   $("source").textContent=demo?"Jasper · feu illustratif, sans PM₂,₅ ni ΔAOD RAQDPS.":"RAQDPS · différence entre les simulations avec et sans feux.";
+   const href="./?episode="+id+"&t="+t+"&view=webcam&cam=1";
+   $("action").href=href+"&air=photo";$("model").href=href+"&air=model";
+ };
+ $("prev").onclick=()=>{$("hour").stepDown();update()};$("next").onclick=()=>{$("hour").stepUp();update()};
+ $("hour").oninput=update;$("ep").onchange=update;
+ $("plots").onclick=e=>{const b=$("plots").getBoundingClientRect();$("hour").value=Math.round(191*(e.clientX-b.left)/b.width);update()};
+ update();$("error").hidden=true;$("data").hidden=false;
+}catch{$("error").textContent="Impossible de lire la table horaire. Recharge la page pour réessayer."}
+</script></body></html>

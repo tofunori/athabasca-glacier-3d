@@ -19,6 +19,8 @@ La scène conserve 142 W/m² de rayonnement solaire incident et 75,21 mg/m² de 
 
 Après compilation, [test_visibility.py](../cloud/test_visibility.py) vérifie les deux cadrages avec la texture chargée et contrôle que les nuages modifient encore l’image. [test_episodes.py](../cloud/test_episodes.py) vérifie le chargement des six dates de surface et le contraste aux 47 heures présentant un risque élevé de perte de relief selon le critère du script.
 
+Le balayage à 320 × 180 pixels donne un écart minimal de 24 niveaux de gris. Les trois heures sous le seuil de contrôle de 25 sont les 11 h, 12 h et 21 h du 25 juillet 2024. Le test désactive alors uniquement le panache et exige que le contraste remonte. À midi, un deuxième rendu à 640 × 360 pixels donne 25 avec la fumée et 72 sans elle. Dans cet épisode, le panache de Jasper est illustratif. Son intensité ne constitue pas une observation de particules. Ces seuils servent à détecter une régression graphique dans la vue Bloc et ne remplacent pas une validation optique.
+
 ## Imagerie
 
 | Épisode | Sentinel-2 L2A | Pixels signalés par la classification de scène |

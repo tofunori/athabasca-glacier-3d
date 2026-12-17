@@ -27,7 +27,7 @@ def sweep(page):
         for row in data['hours']:
             if not selected(row):
                 continue
-            span,detail=page.evaluate("""hour=>{
+            measure="""hour=>{
               const sl=document.querySelector('#timeSlider');
               sl.value=hour;
               sl.dispatchEvent(new Event('input',{bubbles:true}));
@@ -46,12 +46,26 @@ def sweep(page):
               }
               l.sort((a,b)=>a-b);
               return [l[Math.floor(l.length*.95)]-l[Math.floor(l.length*.05)],dx/((w-1)*h)];
-            }""",row['t'])
+            }"""
+            span,detail=page.evaluate(measure,row['t'])
+            # Dense smoke can reduce span. Require resolved texture AND show
+            # that toggling smoke alone restores the contrast of the relief.
+            if span<25:
+                assert row['plume']>=.70 and detail>=1, (ep,row['t'],span,detail)
+                smoke=page.locator('#chkSmoke')
+                assert smoke.is_checked()
+                smoke.evaluate("b=>b.click()")
+                try:
+                    clear,gradient=page.evaluate(measure,row['t'])
+                    print("Smoke control",row["date"],row["h"],clear,gradient,flush=True)
+                    assert clear>=max(30,span+6) and gradient>=.75
+                finally:
+                    smoke.evaluate("b=>b.click()")
             rec=(row['date'],row['h'],span,round(detail,3))
             print(*rec,flush=True)
             records.append(rec)
     assert len(records)==47
-    low=[r for r in records if r[2]<25 or r[3]<.75]
+    low=[r for r in records if r[3]<.75]
     assert not low,("Low central contrast",low)
     print("47 frames complete",flush=True)
 

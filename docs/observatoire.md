@@ -2,7 +2,7 @@
 
 ![Vue de survol calculée sous Chromium avec le rendu logiciel du serveur](observatoire.jpg)
 
-Le survol démarre le 12 août 2021 à 14 h en Alberta. La lecture est en pause. Le fond estival est commun aux six épisodes. Une image de 2021 à l’écran associe donc météo et dépôts de 2021 à une surface Sentinel-2 du 5 septembre 2024.
+Le survol démarre le 12 août 2021 à 14 h en Alberta. La lecture est en pause. Les [fonds Sentinel-2 et les profils du glacier](surfaces.md) portent leur propre date. Le 17 août 2021 à 9 h 15, la météo et le dépôt sont associés à une image du 12 août 2021.
 
 ## Parcours de démonstration
 
@@ -17,7 +17,7 @@ Le survol démarre le 12 août 2021 à 14 h en Alberta. La lecture est en pause.
 | Élément | Interprétation |
 | --- | --- |
 | Cumul EC + OM | Carbone élémentaire et matière organique. Une seule série par épisode. La carte applique la valeur au masque optique de neige et glace sur une échelle linéaire de 0 à 200 mg/m². Le masque ne délimite pas le glacier RGI. |
-| Surface | Le relief de 11 km comporte 448 × 448 sommets. Le MNT est complété par une couronne de 35 km. Les microstructures, la rugosité et l’aspect humide sont synthétiques. |
+| Surface | La grille de base de 448 × 448 sommets sur 11 km est raffinée localement. Le MNT est complété par une couronne de 35 km. Les microstructures, la rugosité et l’aspect humide sont synthétiques. |
 | Panache | Les trois profils et la dérive visuelle représentent des hypothèses de distribution verticale et de déplacement. Aucune inversion de visibilité. Le vent déplace les motifs à vitesse réduite. |
 | Comparaison | Chaque demi-vue utilise la même caméra et la même heure. Enlever un effet visuel conserve les autres entrées, y compris le rayonnement de la série. La photo est recadrée et reste approximative. |
 | Stock exposé | Sept colonnes altitudinales indépendantes. Même flux entrant partout. Les colonnes à 2 050, 2 650 et 3 400 m pilotent la teinte interpolée. La neige de l’archive et la neige du calcul de sensibilité sont deux séries distinctes. |

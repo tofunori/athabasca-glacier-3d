@@ -27,7 +27,7 @@ const valleyMist = /* glsl */ `
     float tau = column * length(km) * uMist / 8.;
     // A distant diorama needs a gentler falloff than an immersed camera.
     // Smoothly limit only this inferred mist, never the wildfire plume.
-    float limit = mix(.85, .10, uOverview);
+    float limit = mix(.76, .055, uOverview);
     float tr = exp(-tau / (1. + tau / limit));
     vec3 light = mix(vec3(.008,.014,.025), vec3(.42,.49,.58), uDaylight);
     return mix(light, rgb, tr);
@@ -42,7 +42,7 @@ const valleyMist = /* glsl */ `
  *   glacial ice subsurface scattering (SSS), aspect-aware snow accumulation/meltback, and animated Lac Sunwapta
  * - Seamless 35x35 km surrounding Canadian Rockies (320x320 GLO-30 + 16-azimuth SVF AO)
  * - True 8-step 3D Volumetric Ray-Marched Wildfire Smoke (Beer-Lambert + Henyey-Greenstein Mie forward glow, ZERO flat sheets!)
- * - 96-puff multi-lobe 3D volumetric cumulus/nimbus clouds with peak-wrapping soft terrain fade & projected ground shadows
+ * - 3D low cloud density, solar extinction and a separate high cloud layer
  * - Multi-scale realistic rain & snow (virga curtains, near-field velocity streaks, fluttering snowflakes, mist & spindrift)
  */
 export class GlacierScene {
@@ -140,7 +140,7 @@ export class GlacierScene {
     this._buildTerrain(rgbTex, maskTex);
     refine(this,survey);
     this._buildSurroundingRockies(ringU16);
-    this._buildCloudDeck();
+
     this._buildPrecipVolume();
 
     this._buildRealisticNearRain();
@@ -159,6 +159,16 @@ export class GlacierScene {
   _sampleDemXZ(x, z) {
     const u = Math.max(0, Math.min(1, x / this.sizeX + 0.5));
     const v = Math.max(0, Math.min(1, z / this.sizeY + 0.5));
+    if(this.fineStart){
+      const gx=(u*447-210)*4,gz=(v*447-153)*4;
+      if(gx>=0&&gz>=0&&gx<400&&gz<440){
+        const i=Math.floor(gx),j=Math.floor(gz),a=gx-i,b=gz-j;
+        const k=this.fineStart+i+j*401;
+        const h=this.terrainGeo.attributes.position;
+        return (h.getY(k)*(1-Math.max(a,b))+h.getY(k+402)*Math.min(a,b)+
+          h.getY(k+(a>b?1:401))*Math.abs(a-b))/this.state.exag;
+      }
+    }
     return this._sampleDemNormalized(u, v);
   }
 
@@ -1406,240 +1416,6 @@ export class GlacierScene {
     this.scene.add(this.ringMesh);
   }
 
-  _buildCloudDeck() {
-    // REAL MULTI-LOBE 3D VOLUMETRIC MOUNTAIN CLOUDS!
-    // 96 sculpted FBM puffs organized into 16 coherent Rocky Mountain cumulus & orographic clusters,
-    // with soft DEM terrain-intersection fade (wrapping naturally around peaks!) & golden sunset rim lighting!
-    this.cloudGroup = new THREE.Group();
-    this.cloudUniforms = {
-      uPuffGain: { value: 1.0 },
-      uDrift:{value:this.drift},
-      uTime: { value: 0.0 },
-      uCloudCover: { value: 0.4 },
-      uCloudLow: { value: 0.3 },
-      uCloudMid: { value: 0.3 },
-      uStormIntensity: { value: 0.0 },
-      uWindDir: { value: new THREE.Vector2(0.85, -0.52) },
-      uWindSpeed: { value: 5.0 },
-      uSunDir: { value: this._sunDir.clone() },
-      uSunPower: { value: 0.5 },
-      uDaylight: { value: 0.8 },
-      uTwilight: { value: 0.0 },
-      uSmoke: { value: 0.2 },
-      uExag: { value: this.state.exag },
-      uZRangeKm: { value: this.zRangeKm },
-      uSizeXZ: { value: new THREE.Vector2(this.sizeX, this.sizeY) },
-      uDemTex: { value: this.demTex },
-    };
-
-    const CLUSTERS = 16;
-    const LOBES_PER = 6;
-    const COUNT = CLUSTERS * LOBES_PER; // 96 coherent multi-lobe volumetric cloud puffs
-    const quad = new THREE.PlaneGeometry(1, 1, 1, 1);
-    const geo = new THREE.InstancedBufferGeometry();
-    geo.index = quad.index;
-    geo.attributes.position = quad.attributes.position;
-    geo.attributes.uv = quad.attributes.uv;
-
-    const aOrigin = new Float32Array(COUNT * 3);
-    const aCloudAttr = new Float32Array(COUNT * 4);
-    const aSeed = new Float32Array(COUNT * 2);
-
-    for (let c = 0; c < CLUSTERS; c++) {
-      const isMid = c >= 8 ? 1.0 : 0.0;
-      const idxInLayer = isMid > 0.5 ? (c - 8) : c;
-      const layerN = 8;
-      const ring = Math.sqrt((idxInLayer + 0.45) / layerN);
-      const ang = idxInLayer * 2.3999632 + (isMid * 1.1) + (this.random() - 0.5) * 0.4;
-      const spread = isMid > 0.5 ? 0.68 : 0.54;
-      const cx = Math.cos(ang) * ring * this.sizeX * spread;
-      const cz = Math.sin(ang) * ring * this.sizeY * spread;
-      const cy = isMid > 0.5 ? (3.55 + this.random() * 0.85) : (0.60 + this.random() * 0.85);
-      const cRank = (idxInLayer + 0.5) / layerN;
-      const cDrift = 0.78 + this.random() * 0.42;
-
-      for (let l = 0; l < LOBES_PER; l++) {
-        const i = c * LOBES_PER + l;
-        const isCore = l === 0;
-        const lAng = (l / (LOBES_PER - 1)) * Math.PI * 2.0 + this.random() * 0.6;
-        const lRad = isCore ? 0.0 : (0.75 + this.random() * 1.15) * (isMid > 0.5 ? 1.25 : 0.92);
-        aOrigin[i * 3 + 0] = cx + Math.cos(lAng) * lRad;
-        aOrigin[i * 3 + 1] = cy + (isCore ? 0.28 : (this.random() - 0.42) * 0.38);
-        aOrigin[i * 3 + 2] = cz + Math.sin(lAng) * lRad;
-
-        const wBase = isMid > 0.5 ? (isCore ? 5.2 : 3.4 + this.random() * 2.2) : (isCore ? 3.8 : 2.3 + this.random() * 1.7);
-        const hBase = isMid > 0.5 ? (isCore ? 2.0 : 1.3 + this.random() * 0.7) : (isCore ? 1.75 : 1.1 + this.random() * 0.65);
-        aCloudAttr[i * 4 + 0] = wBase;
-        aCloudAttr[i * 4 + 1] = hBase;
-        aCloudAttr[i * 4 + 2] = Math.max(0.04, Math.min(0.98, cRank + (l - 2.5) * 0.025));
-        aCloudAttr[i * 4 + 3] = isMid;
-
-        aSeed[i * 2 + 0] = this.random() * 53.0;
-        aSeed[i * 2 + 1] = cDrift;
-      }
-    }
-    geo.setAttribute("aOrigin", new THREE.InstancedBufferAttribute(aOrigin, 3));
-    geo.setAttribute("aCloudAttr", new THREE.InstancedBufferAttribute(aCloudAttr, 4));
-    geo.setAttribute("aSeed", new THREE.InstancedBufferAttribute(aSeed, 2));
-    geo.instanceCount = COUNT;
-
-    const puffMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      uniforms: this.cloudUniforms,
-      vertexShader: `
-        attribute vec3 aOrigin;
-        attribute vec4 aCloudAttr;
-        uniform vec2 uDrift;
-        attribute vec2 aSeed;
-        uniform float uTime;
-        uniform float uPuffGain;
-        uniform float uCloudLow;
-        uniform float uCloudMid;
-        uniform float uStormIntensity;
-        uniform vec2 uWindDir;
-        uniform float uWindSpeed;
-        uniform float uExag;
-        uniform float uZRangeKm;
-        uniform vec2 uSizeXZ;
-        uniform sampler2D uDemTex;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        varying vec3 vCenter;
-        varying float vGroundY;
-        varying float vOpacity;
-        varying float vSeed;
-        varying float vIsMid;
-
-        void main() {
-          vUv = uv;
-          vSeed = aSeed.x;
-          float isMid = aCloudAttr.w;
-          vIsMid = isMid;
-          float cover = isMid > 0.5 ? max(uCloudMid, uStormIntensity * 0.82) : max(uCloudLow, uStormIntensity * 0.78);
-          float rank = aCloudAttr.z;
-          float vis = smoothstep(rank - 0.18, rank + 0.14, cover * 1.12);
-          if (vis < 0.01) {
-            vOpacity = 0.0;
-            vGroundY = 0.0;
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            return;
-          }
-
-          float domain = isMid > 0.5 ? 18.0 : 14.5;
-          vec2 drift = uDrift * aSeed.y * (isMid > .5 ? 1.25 : .85);
-          vec2 cxz = mod(aOrigin.xz + drift + domain * 0.5, domain) - domain * 0.5;
-
-          vec2 demUv = clamp(cxz / uSizeXZ + 0.5, 0.002, 0.998);
-          float groundY = texture2D(uDemTex, demUv).r * uZRangeKm * uExag;
-
-          float exagOff = max(0.0, (uExag - 1.3) * 1.35);
-          float cy = isMid > 0.5
-            ? (aOrigin.y + 0.35 - uStormIntensity * 0.65 + exagOff)
-            : max(groundY + 0.95, groundY + aOrigin.y + 0.58 - uStormIntensity * 0.25);
-
-          vec3 center = vec3(cxz.x, cy, cxz.y);
-          vCenter = center;
-
-          vec3 viewDir = normalize(cameraPosition - center);
-          vec3 worldUp = vec3(0.0, 1.0, 0.0);
-          vec3 right = normalize(cross(worldUp, viewDir));
-          vec3 up = normalize(mix(worldUp, cross(viewDir, right), 0.55));
-
-          float puffGrow = 0.84 + 0.34 * cover + 0.20 * uStormIntensity;
-          vec3 wp = center + right * (position.x * aCloudAttr.x * puffGrow) + up * (position.y * aCloudAttr.y * puffGrow);
-          vWorldPos = wp;
-
-          vec2 vDemUv = clamp(wp.xz / uSizeXZ + 0.5, 0.002, 0.998);
-          vGroundY = texture2D(uDemTex, vDemUv).r * uZRangeKm * uExag;
-
-          float camDist = length(center - cameraPosition);
-          float nearFade = smoothstep(0.65, 2.1, camDist);
-          float edgeDom = 1.0 - smoothstep(domain * 0.34, domain * 0.52, max(abs(cxz.x), abs(cxz.y)));
-          vOpacity = uPuffGain * vis * nearFade * edgeDom * (0.34 + 0.30 * cover);
-          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
-        }
-      `,
-      fragmentShader: `
-        precision highp float;
-        uniform float uTime;
-        uniform float uStormIntensity;
-        uniform vec3 uSunDir;
-        uniform float uSunPower;
-        uniform float uDaylight;
-        uniform float uTwilight;
-        uniform float uSmoke;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        varying vec3 vCenter;
-        varying float vGroundY;
-        varying float vOpacity;
-        varying float vSeed;
-        varying float vIsMid;
-
-        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float noise(vec2 p) {
-          vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-        }
-        float fbm(vec2 p) {
-          float v = 0.0, a = 0.5;
-          for (int i = 0; i < 5; i++) { v += a * noise(p); p = p * 2.05 + vec2(3.1, 6.7); a *= 0.5; }
-          return v;
-        }
-
-        void main() {
-          if (vOpacity < 0.008) discard;
-          // Soft terrain-proximity fade so low orographic clouds wrap organically around mountain peaks without hard clipping!
-          float peakSoft = smoothstep(-0.08, 0.52, vWorldPos.y - vGroundY);
-          if (peakSoft < 0.01) discard;
-
-          vec2 p = vUv * 2.0 - 1.0;
-          float baseFlat = p.y < 0.0 ? p.y * 1.52 : p.y * 0.90;
-          float radial = length(vec2(p.x * 0.94, baseFlat));
-          if (radial > 1.05) discard;
-
-          vec2 q = vUv * 3.2 + vec2(vSeed, vSeed * 0.37) + vec2(uTime * 0.022, 0.0);
-          float n = fbm(q + 0.48 * vec2(fbm(q + 2.1), fbm(q + 6.4)));
-          float shape = (1.0 - smoothstep(0.16, 0.98, radial)) * smoothstep(0.24, 0.78, n + (1.0 - radial) * 0.44);
-          float alpha = shape * vOpacity * peakSoft;
-          if (alpha < 0.005) discard;
-
-          // Directional sunlighting across cloud lobe + powder-effect backlit silver lining!
-          vec3 sDir = normalize(uSunDir);
-          vec3 lobeDir = normalize(vWorldPos - vCenter + vec3(0.0, 0.25, 0.0));
-          float sunSide = clamp(dot(lobeDir, sDir) * 0.5 + 0.5, 0.0, 1.0);
-          float heightShade = clamp(vUv.y * 0.95 + sunSide * 0.32 - 0.15 + (n - 0.5) * 0.30, 0.0, 1.0);
-          vec3 rayDir = normalize(vWorldPos - cameraPosition);
-          float fwdMie = pow(max(dot(rayDir, sDir), 0.0), 6.0) * (1.0 - shape * 0.50) * uDaylight;
-
-          // Keep water clouds crisp alpine white / silver-blue-slate (NEVER muddy brown) so they separate cleanly from valley wildfire smoke!
-          vec3 fairTop = mix(vec3(0.96, 0.98, 1.00), vec3(1.00, 0.74, 0.48), uTwilight * 0.62);
-          vec3 fairBot = mix(vec3(0.46, 0.55, 0.68), vec3(0.55, 0.42, 0.48), uTwilight * 0.40);
-          vec3 stormTop = vec3(0.70, 0.76, 0.84);
-          vec3 stormBot = vec3(0.22, 0.28, 0.38);
-
-          vec3 topCol = mix(fairTop, stormTop, clamp(uStormIntensity * 0.80, 0.0, 1.0));
-          vec3 botCol = mix(fairBot, stormBot, clamp(uStormIntensity * 0.85, 0.0, 1.0));
-          vec3 dayCol = mix(botCol, topCol, heightShade * (0.40 + 0.60 * uSunPower));
-          vec3 silverRim = mix(vec3(0.48, 0.54, 0.62), vec3(0.85, 0.52, 0.22), uTwilight * 0.75);
-          dayCol += silverRim * fwdMie * 0.78;
-
-          vec3 nightCol = mix(vec3(0.04, 0.07, 0.13), vec3(0.13, 0.18, 0.28), heightShade);
-          vec3 col = mix(nightCol, dayCol, uDaylight);
-
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
-
-    this.cloudPuffs = new THREE.Mesh(geo, puffMat);
-    this.cloudPuffs.frustumCulled = false;
-    this.cloudGroup.add(this.cloudPuffs);
-    this.scene.add(this.cloudGroup);
-  }
-
   _buildPrecipVolume() {
     // 32 camera-facing (Y-cylindrical billboarded) volumetric virga / rain-shaft & snow-squall curtains!
 
@@ -2251,7 +2027,7 @@ export class GlacierScene {
 
   _initCameraPresets() {
 
-    const awsY0 = this._sampleDemXZ(1.15, -1.45);
+    const iceY = this._sampleDemXZ(1.35, -1.0);
 
     const webAngle=-6.65446*Math.PI/180, webPitch=10.1522*Math.PI/180;
     const webPos=new THREE.Vector3(2.64945,.127881*this.state.exag,-3.16012);
@@ -2259,8 +2035,8 @@ export class GlacierScene {
     this.presets = {
       block:     { pos: new THREE.Vector3(9.4, 8.5, -10.3),  target: new THREE.Vector3(0.0, 0.55, 0.15),  fov: 38 },
       webcam:    { pos:webPos, target:webLook, fov:this._webFov() },
-      onglacier: { pos: new THREE.Vector3(1.15, awsY0*this.state.exag+.035,-1.45), target: new THREE.Vector3(-1.35,awsY0*this.state.exag+.53,1.25), fov: 50 },
-      field: { pos:new THREE.Vector3(1.15,awsY0*this.state.exag+.0017,-1.45), target:new THREE.Vector3(-.35,awsY0*this.state.exag+.32,.3), fov:61 },
+      onglacier: { pos: new THREE.Vector3(1.35, iceY*this.state.exag+.035,-1.0), target: new THREE.Vector3(-1.35,iceY*this.state.exag+.53,1.25), fov: 50 },
+      field: { pos:new THREE.Vector3(1.35,iceY*this.state.exag+.0017,-1.0), target:new THREE.Vector3(-.35,iceY*this.state.exag+.32,.3), fov:61 },
       flyover:   { pos: new THREE.Vector3(3.55, 2.60, -5.40),  target: new THREE.Vector3(-0.6, .31, 0.8),  fov: 44 },
       plateau:   { pos: new THREE.Vector3(-8.2, 7.6, 8.8),   target: new THREE.Vector3(-0.6, 1.05, 0.2),  fov: 38 },
       top:       { pos: new THREE.Vector3(0.05, 17.5, -0.8), target: new THREE.Vector3(0.0, 0.4, 0.0),    fov: 38 },
@@ -2283,7 +2059,6 @@ export class GlacierScene {
     sp.needsUpdate = true;
 
     this.terrainUniforms.uExag.value = exag;
-    this.cloudUniforms.uExag.value = exag;
     this.virgaUniforms.uExag.value = exag;
 
     this.rainUniforms.uExag.value = exag;
@@ -2305,7 +2080,6 @@ export class GlacierScene {
   _syncCloudCeiling() {
     const storm = Math.min(1.0, this.state.precipMmH / 2.2);
     const exagOff = Math.max(0, (this.state.exag - 1.3) * 1.35);
-    this.cloudUniforms.uStormIntensity.value = storm;
     this.virgaUniforms.uCloudTopY.value = 3.55 - storm * 0.72 + exagOff;
   }
 
@@ -2317,7 +2091,6 @@ export class GlacierScene {
   }
   setShowClouds(on) {
     this.state.showClouds = on;
-    this.cloudGroup.visible = on;
     this.skyUniforms.uShowClouds.value = on ? 1.0 : 0.0;
     this._updateSolarAndAtmosphere();
   }
@@ -2389,16 +2162,11 @@ export class GlacierScene {
 
     this.terrainUniforms.uWindDir.value.set(wx, wz);
     this.skyUniforms.uWindDir.value.set(wx, wz);
-    this.cloudUniforms.uWindDir.value.set(wx, wz);
     this.virgaUniforms.uWindDir.value.set(wx, wz);
 
     this.rainUniforms.uWindDir.value.set(wx, wz);
     this.snowUniforms.uWindDir.value.set(wx, wz);
 
-    this.cloudUniforms.uCloudCover.value = cloudCover;
-    this.cloudUniforms.uCloudLow.value = this.state.cloudLow;
-    this.cloudUniforms.uCloudMid.value = this.state.cloudMid;
-    this.cloudUniforms.uWindSpeed.value = windSpeed;
 
     const pNorm = Math.min(1.5, precipMmH / 2.0);
     this.virgaUniforms.uIntensity.value = pNorm;
@@ -2450,7 +2218,6 @@ export class GlacierScene {
       this.sunArcLine.geometry=new THREE.BufferGeometry().setFromPoints(this._dayArc(date,offset));
       this.sunArcLine.computeLineDistances();
     }
-    this.cloudUniforms.uSunDir.value.copy(this._sunDir);
     this.skyUniforms.uSunDir.value.copy(this._sunDir);
 
     const swNorm = Math.max(0.0, Math.min(1.0, this.state.swIn / 760.0));
@@ -2468,9 +2235,6 @@ export class GlacierScene {
     this.skyUniforms.uCloudHigh.value = this.state.showClouds ? this.state.cloudHigh : 0.0;
     this.skyUniforms.uSwNorm.value = trans;
 
-    this.cloudUniforms.uDaylight.value = dayFactor;
-    this.cloudUniforms.uTwilight.value = twilight;
-    this.cloudUniforms.uSmoke.value = smoke;
 
     this.sunOrb.position.copy(this._sunDir).multiplyScalar(7.4);
     this.sunOrb.position.y+=.55;
@@ -2536,7 +2300,6 @@ export class GlacierScene {
     this.floorMesh.material.color.copy(new THREE.Color(0x060b14).lerp(new THREE.Color(0x27364a), dayFactor));
 
     const sunPower = dayFactor * (0.38 + 0.62 * swNorm);
-    this.cloudUniforms.uSunPower.value = Math.max(0.08, sunPower);
     this.virgaUniforms.uSunPower.value = Math.max(0.12, sunPower);
 
     this.rainUniforms.uSunPower.value = Math.max(0.14, sunPower);
@@ -2678,15 +2441,13 @@ export class GlacierScene {
     }
 
     const analytical=this.state.mode===1||this.state.mode===2;
-    const mist = this.state.showClouds && !analytical
+    const mist = this.state.showClouds && !analytical && this.view!=="top"
       ? clamp(((this.state.humidity ?? 65) - 83) / 17) * this.state.cloudLow
         * (.12 + .52 * clamp(this.state.precipMmH / .8))
       : 0;
     const overview = this.view === "top" ? 1 : Math.max(
-      smoothstep(5, 12, camDistTarget), smoothstep(.8, 4, camAGL / this.state.exag)
+      smoothstep(5, 12, camDistTarget), smoothstep(.35, 2.55, camAGL / this.state.exag)
     );
-    // Avoid stacking an opaque bank of billboards over the valley mist.
-    this.cloudUniforms.uPuffGain.value = 1 - .62 * overview * smoothstep(0, .24, mist);
     const mapView=this.view==="top";
     cloudState(this.volume,this.state,overview,this.state.showClouds&&!analytical&&!mapView,this.quality,this.drift);
     this.skyDome.visible=!mapView;
@@ -2695,10 +2456,9 @@ export class GlacierScene {
     this.rainLines.visible=wet&&immersion>.01;
     this.snowPoints.visible=wet&&midVisible>.01;
     this.virgaMesh.visible=wet;
-    this.cloudGroup.visible=false; // low clouds integrated on the view ray
     this.sunGroup.visible=!analytical&&this.view!=="top"&&this.state.showSunArc;
     if(analytical && this.ringMesh)this.ringMesh.visible=false;
-    for (const u of [this.skyUniforms,this.terrainUniforms,this.ringUniforms,this.cloudUniforms,
+    for (const u of [this.skyUniforms,this.terrainUniforms,this.ringUniforms,
       this.virgaUniforms,this.rainUniforms,this.snowUniforms]) {
       if(!u)continue;
       u.uTime.value=this.clock*1.33;

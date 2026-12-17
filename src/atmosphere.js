@@ -92,7 +92,15 @@ export const deckGLSL = /* glsl */ `
     float opacity=(1.-exp(-integral));
     // Keep a bounded contribution in scientific overviews, allow mountain
     // occlusion from low cameras. No contribution before a nearby foreground.
-    float alpha=opacity*mix(.89,.24,uAerial)*smoothstep(0.,.68,L);
+    float endpoint=eye.y+delta.y;
+    float inCloud=smoothstep(uDeck.x-.38,uDeck.x+.30,endpoint);
+    float overhead=smoothstep(.75,2.35,eye.y);
+    float distant=smoothstep(13.,25.,length(delta));
+    float panorama=max(uAerial,overhead);
+    float nearBudget=mix(.095,.84,inCloud);
+    float alpha=opacity*mix(nearBudget,.022,panorama)*smoothstep(0.,.68,L);
+    // Keep the deck over the distant skyline, soften its edge beyond the block.
+    alpha=mix(alpha,opacity*mix(.92,.035,panorama),distant);
     return mix(rgb,scatter/max(.0001,opacity),alpha);
   }
 `;

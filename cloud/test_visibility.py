@@ -36,6 +36,8 @@ def frame(page, view, clouds):
 
 def check(page):
     page.locator('[data-episode="2021-08-12_19"]').evaluate('b => b.click()')
+    page.evaluate("()=>window.surfaceReady()")
+    assert page.locator('#surfaceDate').get_attribute('data-date')=='20210812'
     for view in ['block', 'flyover']:
         roi = frame(page, view, True)
         levels = quantiles(roi.tobytes(), n=20, method='inclusive')

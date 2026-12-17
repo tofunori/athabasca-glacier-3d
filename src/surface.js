@@ -60,6 +60,7 @@ export function refine(scene,field){
   geo.setAttribute("aBaseElev",new THREE.BufferAttribute(elev,1));
   geo.setAttribute("aFlow",new THREE.BufferAttribute(angles,1));
   geo.setIndex(new THREE.BufferAttribute(idx,1));
+  geo.deleteAttribute("normal"); // Reallocate normals for the enlarged position buffer.
   geo.computeVertexNormals();
   scene.fineStart=n;
   scene.survey=field;
@@ -137,11 +138,13 @@ export function surfaceManager(scene,rgb,mask,onChange){
     scene.terrainUniforms.uMaskTex.value=data.mask;
     scene.terrainUniforms.uEpisode.value=data.legacy?0:1;
     sculpt(scene,data.mask);
+    scene._initCameraPresets();
+    if(scene.view==="field")scene.flyTo("field",true);
     onChange(data);
   }
   async function select(id){
     const req=++ticket;
-    if(scene.terrainMesh.material.map!==rgb)apply(fallback);
+    if(!cache.has(dates[id])&&scene.terrainMesh.material.map!==rgb)apply(fallback);
     const data=await prepare(id);
     if(req===ticket)apply(data);
   }

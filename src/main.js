@@ -1180,10 +1180,17 @@ async function boot() {
     $("quality").value=studio||innerWidth<700?"economy":"balanced";
     $("quality").onchange();
     setWebcamVisible(false);
-    activateEpisode(currentEpId,currentT);
+    const startQuery=new URLSearchParams(location.search);
+    const entry=startQuery.get("episode");
+    const useEntry=!studio && Object.hasOwn(meta.episodes,entry);
+    const hour=Number(startQuery.get("t"));
+    const view=startQuery.get("view");
+    const initialView=!studio && [...presetBtns].some(b=>b.dataset.preset===view)?view:"flyover";
+    activateEpisode(useEntry?entry:currentEpId,
+      !studio && startQuery.has("t") && Number.isFinite(hour)?clamp(hour,0,191):useEntry?null:currentT);
     await changingSurface;
-    document.querySelector('[data-preset="flyover"]').classList.add("active");
-    glacier.flyTo("flyover",true);
+    presetBtns.forEach(b=>b.classList.toggle("active",b.dataset.preset===initialView));
+    glacier.flyTo(initialView,true);
     if(studio){
       window.seekStory=seconds=>{if(storyTime===null)startStory();renderStory(seconds);glacier.update(0)};
       window.drawFrame=()=>glacier.update(0);

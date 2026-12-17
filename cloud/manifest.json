@@ -8,6 +8,54 @@
       "sha256": "d87e50e1de78718307c348c46d0faa7d6263882f787f659055d7587ec1dbae5f",
       "bytes": 204800
     },
+    "episodes/20180905-rgb.webp": {
+      "sha256": "984bf79dc821cc80f09e402dd1fadbb86fbe3cc27070c0dad2a4681b50ea7fd4",
+      "bytes": 151698
+    },
+    "episodes/20180905-surface.webp": {
+      "sha256": "370e6fdcfb8ffd169673d8e8bde8c3e539db47a7a781f54fac4d784d584de2e9",
+      "bytes": 83056
+    },
+    "episodes/20210812-rgb.webp": {
+      "sha256": "7e542b31b879c54e441f207f4f6be8e1bd2c852a0846ff2f4666b1baa8849e26",
+      "bytes": 165638
+    },
+    "episodes/20210812-surface.webp": {
+      "sha256": "475b1c9004dbae7bd1d97cffef877d688da2921d4adf2e06e83352960a1b5015",
+      "bytes": 79852
+    },
+    "episodes/20230606-rgb.webp": {
+      "sha256": "2a383ef4aac28cab738b6d627b5e668d8ff5273ee35ab40be76bb25f9addcf71",
+      "bytes": 185112
+    },
+    "episodes/20230606-surface.webp": {
+      "sha256": "dd518ab9e2112c330c0ae34a8d8888321cd94614815b5f3ecf8b0ff3361396ef",
+      "bytes": 95530
+    },
+    "episodes/20230820-rgb.webp": {
+      "sha256": "b42c9186088cb35b68f6d1ed67080275484b77724ef541a1a5cd7f57c8a322b9",
+      "bytes": 99498
+    },
+    "episodes/20230820-surface.webp": {
+      "sha256": "9e6008e70a498fec7c6e6cb2131cde70cfc94b10c90cbfb5dc283c5fea4c7fd7",
+      "bytes": 58944
+    },
+    "episodes/20230827-rgb.webp": {
+      "sha256": "5b1aa172ba85659742bb049880b6674a5bda299eb185c8d1993ef25772286e47",
+      "bytes": 186020
+    },
+    "episodes/20230827-surface.webp": {
+      "sha256": "dc2e52a3a9eaa45d4d68c47a623c2892662ff68ee9b12510a80e23804bc9a231",
+      "bytes": 82574
+    },
+    "episodes/20240720-rgb.webp": {
+      "sha256": "88ec599f77e3d404bb17915cbb953c5db067eebce865749dc9128d546f39c067",
+      "bytes": 146878
+    },
+    "episodes/20240720-surface.webp": {
+      "sha256": "6643b79ebd08618d1eb11b55b62d2149a0dd4560fe223d2a82e594c13ef08d65",
+      "bytes": 77438
+    },
     "meta.json": {
       "sha256": "9dde7e4e302642a0a07fba6b403eceb71650f15ab41d4dbdbb19b0a9e0351c3c",
       "bytes": 530277
@@ -23,6 +71,10 @@
     "s2_rgb_1536.jpg": {
       "sha256": "67e22605dfc823624d51b14a852b74c5278c08a25b13390ce9583240eaae5247",
       "bytes": 436008
+    },
+    "survey2019.deflate": {
+      "sha256": "b14d91edadb572ca011d0b76a6f567d6cb64cb85069ee4eb6b873953f72b61bb",
+      "bytes": 38708
     },
     "terrain_ao_512.png": {
       "sha256": "20cc7ce13619fe0363f79c64597b27846846a61026871ac8cfcb64545a72df2a",

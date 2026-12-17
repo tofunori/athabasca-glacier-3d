@@ -1,6 +1,6 @@
 # Athabasca 3D · observatoire glaciaire
 
-Explorer le glacier Athabasca dans le champ de glace Columbia, suivre un épisode de fumée et distinguer le dépôt cumulé des particules encore exposées à la surface. La scène Three.js combine six séquences de huit jours avec une topographie et une image satellite communes.
+Explorer le glacier Athabasca dans le champ de glace Columbia, suivre un épisode de fumée et distinguer le dépôt cumulé des particules encore exposées à la surface. La scène Three.js combine six séquences de huit jours avec six fonds Sentinel-2 et une topographie commune enrichie par des mesures locales.
 
 [Plan détaillé et critères de validation](docs/plan-athabasca.md) · [Guide de l’observatoire](docs/observatoire.md) · [Blender sur Colab](https://colab.research.google.com/github/tofunori/athabasca-glacier-3d/blob/2eb62d6274250cdbec5608befd2850a75a4e8295/cloud/Athabasca.ipynb) · [Manifeste des archives](cloud/manifest.json)
 
@@ -17,7 +17,7 @@ Explorer le glacier Athabasca dans le champ de glace Columbia, suivre un épisod
 
 ## Sources et limites
 
-Le relief Copernicus GLO-30 couvre 11 × 11 km en UTM 11N autour du glacier `RGI2000-v7.0-G-02-12982`. Une couronne élargit l’horizon à 35 km. La texture Sentinel-2 L2A `S2B_11UMT_20240905_0_L2A` date du 5 septembre 2024.
+Le relief Copernicus GLO-30 couvre 11 × 11 km en UTM 11N autour du glacier `RGI2000-v7.0-G-02-12982`. Une couronne élargit l’horizon à 35 km. Les dates, le calage de la webcam et les limites des données sont détaillés dans [Surfaces et atmosphère](docs/surfaces.md).
 
 Les cinq épisodes de 2018, 2021 et 2023 utilisent les séries distribuées de RAQDPS / GEM-MACH FireWork − noFire, avec EC + POM + SOM. **Le 31 août 2023 est dominé par le dépôt humide** dans ce fichier horaire, avec 41,55 mg/m² sur 42,21 mg/m². Les différences avec les références saisonnières restent à rapprocher des fichiers d’origine. Pour Jasper 2024, le feu est illustratif. La prévision Open-Meteo n’apporte aucune donnée de dépôt.
 

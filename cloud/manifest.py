@@ -3,8 +3,8 @@ import hashlib,json,sys
 from pathlib import Path
 data=Path('public/data')
 meta=json.loads((data/'meta.json').read_text())
-out={"files":{f.name:{"sha256":hashlib.sha256(f.read_bytes()).hexdigest(),"bytes":f.stat().st_size}
-              for f in sorted(data.iterdir()) if f.is_file()},"episodes":{}}
+out={"files":{f.relative_to(data).as_posix():{"sha256":hashlib.sha256(f.read_bytes()).hexdigest(),"bytes":f.stat().st_size}
+              for f in sorted(data.rglob('*')) if f.is_file()},"episodes":{}}
 for k,ep in meta['episodes'].items():
     h=ep['hours']
     sums={s:round(sum(r[s] for r in h),4) for s in ('depRate','dryRate','wetRate')}

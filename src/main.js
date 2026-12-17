@@ -1,3 +1,4 @@
+import {surfaceManager, surveyField, displayDate} from "./surface.js";
 import {analyze} from "./analysis.js";
 import {sun,clamp,driftAt,stockAt,snowStateAt,chapter,guided,sourceType,isDemo,validateArchive} from "./physics.js";
 const $=id=>document.getElementById(id);
@@ -289,11 +290,11 @@ const EP_META_UI = {
 
 async function boot() {
   try {
-    const assets = await loadAllAssets();
+    const [assets, field] = await Promise.all([loadAllAssets(),surveyField()]);
     const { meta, demU16, ringU16, rgbTex, maskTex, aoTex, ringAoTex } = assets;
 
     loaderSub.textContent = "Initialisation de la scène 3D HD…";
-    const glacier = new GlacierScene(canvas, meta, demU16, rgbTex, maskTex, aoTex, ringU16, ringAoTex);
+    const glacier = new GlacierScene(canvas, meta, demU16, rgbTex, maskTex, aoTex, ringU16, ringAoTex, field);
 
     const pins = meta.landmarks.map((lm) => {
       const el = document.createElement("div");
@@ -312,6 +313,14 @@ async function boot() {
 
     let currentEpId="2021-08-12_19",currentT=14,playing=false;
     let needsRender=true;
+    const surfaces=surfaceManager(glacier,rgbTex,maskTex,data=>{
+      $("surfaceDate").textContent="Sentinel-2 · "+displayDate(data.date)+(data.legacy?" · repli":"");
+      $("surfaceDate").dataset.date=data.date;
+      $("reliefSource").textContent=field?"Relief local · profils 2019 et GLO-30":"Relief · GLO-30";
+      needsRender=true;
+    });
+    let changingSurface=Promise.resolve();
+    if(studio)await surfaces.prepare("2023-08-17_24");
     let storyTime=null,storyStart=null,requestId=0;
     const strip=$("splitView"),photo=$("splitPhoto"),effect=$("effect");
     const tools=$("tools"),nav=document.querySelector(".hud-top-right");
@@ -422,7 +431,10 @@ async function boot() {
       if (!webcamVisible) return;
       const idx = Math.max(0, Math.min(ep.hours.length - 1, Math.round(tFloat)));
       const key = `${ep.id}:${idx}`;
-      if (key === lastCamKey) return;
+      if (key === lastCamKey) {
+        if(ep.hours[idx].camTs&&!ep.isLive&&ep.hasWebcam)webcamStamp.textContent=stamp(ep.hours[idx]);
+        return;
+      }
       lastCamKey = key;
 
       const row = ep.hours[idx];
@@ -896,6 +908,7 @@ async function boot() {
     function activateEpisode(nextId, startT = null) {
       compare(false); requestId++;
       currentEpId = nextId;
+      changingSurface=surfaces.select(nextId);
       labActive = false;
       btnSyncAws.classList.add("hidden");
       epMenu.classList.add("hidden");
@@ -959,7 +972,10 @@ async function boot() {
     function stamp(row){
       if(!row.camTs)return "Heure inconnue";
       const photoTime=new Date(row.camTs*1000);
-      const delta=Math.round((+photoTime-Date.parse(row.date))/60000-(row.h+6)*60);
+      const ep=meta.episodes[currentEpId];
+      const relative=currentT-Math.round(currentT);
+      const sceneTime=Date.parse(row.date)+3600000*(row.h+relative-(ep.offset??-6));
+      const delta=Math.round((+photoTime-sceneTime)/60000);
       return row.dayLabel+" · "+photoTime.toLocaleTimeString("fr-CA",{hour:"2-digit",minute:"2-digit",timeZone:"America/Edmonton"})+" ("+(delta>0?"+":"")+delta+" min)";
     }
     function refreshSplit(){
@@ -986,11 +1002,11 @@ async function boot() {
         photo.hidden=true;note.textContent="Chargement de la photo…";
         photo.onload=()=>{
           if(photo.getAttribute("src")!==url)return;
-          photo.hidden=false;note.textContent=stamp(row)+" · cadrage approximatif";
+          photo.hidden=false;note.textContent=stamp(row)+" · horizon ajusté, premier plan approximatif";
         };
         photo.onerror=()=>{photo.hidden=true;note.textContent="Photo indisponible"};
         photo.src=url;
-      }
+      } else if(!photo.hidden)note.textContent=stamp(row)+" · horizon ajusté, premier plan approximatif";
     }
     function compare(on){
       strip.hidden=!on;document.body.classList.toggle("comparing",on);
@@ -1006,7 +1022,7 @@ async function boot() {
     }
     effect.onchange=()=>{
       if(effect.value==="photo"){
-        currentT=Math.round(currentT);setPlaying(false);
+        setPlaying(false);
         glacier.flyTo("webcam",true);syncTimeUI();
       }else refreshSplit();
     };
@@ -1165,11 +1181,13 @@ async function boot() {
     $("quality").onchange();
     setWebcamVisible(false);
     activateEpisode(currentEpId,currentT);
+    await changingSurface;
     document.querySelector('[data-preset="flyover"]').classList.add("active");
     glacier.flyTo("flyover",true);
     if(studio){
       window.seekStory=seconds=>{if(storyTime===null)startStory();renderStory(seconds);glacier.update(0)};
       window.drawFrame=()=>glacier.update(0);
+      window.surfaceReady=()=>changingSurface;
       window.benchmarkFrame=(t)=>{
         const gl=glacier.renderer.getContext();
         const start=performance.now();

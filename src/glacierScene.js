@@ -1,3 +1,5 @@
+import {atmosphere, cloudState, deckGLSL} from "./atmosphere.js";
+import {refine, updateRelief} from "./surface.js";
 import { sun, seeded, clamp } from "./physics.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -44,7 +46,7 @@ const valleyMist = /* glsl */ `
  * - Multi-scale realistic rain & snow (virga curtains, near-field velocity streaks, fluttering snowflakes, mist & spindrift)
  */
 export class GlacierScene {
-  constructor(canvas, meta, demU16, rgbTex, maskTex, aoTex = null, ringU16 = null, ringAoTex = null) {
+  constructor(canvas, meta, demU16, rgbTex, maskTex, aoTex = null, ringU16 = null, ringAoTex = null, survey = null) {
     this.random = seeded();
     this.drift = new THREE.Vector2();
     this.bands = new THREE.Vector3();
@@ -131,10 +133,12 @@ export class GlacierScene {
 
     this._sunDir = new THREE.Vector3(0.3, 0.7, 0.6).normalize();
 
+    this.volume=atmosphere();
     this._initRenderer();
     this._initSkyDomeAndLighting();
     this._buildSolarOrbAndArc();
     this._buildTerrain(rgbTex, maskTex);
+    refine(this,survey);
     this._buildSurroundingRockies(ringU16);
     this._buildCloudDeck();
     this._buildPrecipVolume();
@@ -200,6 +204,7 @@ export class GlacierScene {
   _initSkyDomeAndLighting() {
     // HDR Linear-Space Physical Rayleigh + Mie Sky Dome (exact ACESFilmic + sRGB parity with terrain & 35 km Rockies!)
     this.skyUniforms = {
+      ...this.volume,
       uSunDir: { value: this._sunDir.clone() },
       uTime: { value: 0.0 },
       uWindDir: { value: new THREE.Vector2(0.85, -0.52) },
@@ -257,6 +262,7 @@ export class GlacierScene {
           return v;
         }
 
+        ${deckGLSL}
         void main() {
           vec3 d = normalize(vDir);
           float h = clamp(d.y, -0.25, 1.0);
@@ -372,6 +378,7 @@ export class GlacierScene {
             col += vec3(0.014, 0.022, 0.045) * mwBand * mwCloud * nightClear;
           }
 
+          col=traverseDeck(col,d*34.,sDir,uDaylight,uTwilight);
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -564,12 +571,13 @@ export class GlacierScene {
     this.terrainGeo = geo;
 
     this.terrainUniforms = {
+      ...this.volume,
       uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uStock:{value:new THREE.Vector3()},
       uSnowBands:{value:[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()]},
       uSnowEnabled:{value:1},
-      uMaskTex: { value: maskTex },
+      uMaskTex: { value: maskTex }, uEpisode:{value:0},
       uAoTex: { value: this.aoTex },
       uMode: { value: 0.0 },
       uContours: { value: 0.0 },
@@ -606,6 +614,8 @@ export class GlacierScene {
           "#include <common>",
           `#include <common>
           attribute float aBaseElev;
+          attribute float aFlow;
+          varying float vFlow;
           varying float vBaseElev;
           varying vec3 vObjPos;
           varying vec2 vTerrainUv;
@@ -614,6 +624,7 @@ export class GlacierScene {
         .replace(
           "#include <begin_vertex>",
           `#include <begin_vertex>
+          vFlow = aFlow;
           vBaseElev = aBaseElev;
           vObjPos = position;
           vTerrainUv = uv;
@@ -625,6 +636,8 @@ export class GlacierScene {
           "#include <common>",
           `#include <common>
           uniform sampler2D uMaskTex;
+          varying float vFlow;
+          uniform float uEpisode;
           uniform sampler2D uAoTex;
           uniform float uMode;
           uniform float uContours;
@@ -690,6 +703,7 @@ export class GlacierScene {
             if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
             return exp(-agl/.75-height*.30);
           }
+          ${deckGLSL}
           ${valleyMist}
           uniform vec3 uStock;
           uniform vec3 uSnowBands[3];
@@ -711,7 +725,9 @@ export class GlacierScene {
             float strata = sin(elevM * 0.14 + fbm2(xz * 3.0) * 4.2) * 0.55;
             float crags = (fbm2(xz * 14.0) - 0.5) * 1.15 + (vnoise(xz * 48.0) - 0.5) * 0.55;
             float rockH = strata + crags;
-            float crev = smoothstep(.15,.45,abs(fbm2(xz*vec2(8.,21.)+vnoise(xz*2.1))-.42));
+            vec2 along=vec2(sin(vFlow),-cos(vFlow));
+            vec2 field=vec2(dot(xz,along),dot(xz,vec2(-along.y,along.x)));
+            float crev=smoothstep(.15,.45,abs(fbm2(field*vec2(21.,8.)+vnoise(xz*2.1))-.42));
             float iceH = (crev - 0.5) * 0.85 + (vnoise(xz * 36.0) - 0.5) * 0.65;
             float snowDrift = (fbm2(vec2(wa.x * 6.5, wa.y * 19.0)) - 0.5) * 0.80 + (vnoise(xz * 44.0) - 0.5) * 0.25;
             float h = mix(rockH, mix(iceH, snowDrift * 0.55, isSnow), isCryo);
@@ -737,7 +753,7 @@ export class GlacierScene {
 
           float visAlb = msk.r;
           float ndsi = msk.g * 2.0 - 1.0;
-          float water = msk.b;
+          float water = mix(msk.b,smoothstep(.42,.86,msk.b),uEpisode);
           float elevT = clamp(vBaseElev / max(uZRangeKm, 0.001), 0.0, 1.0);
           float elevM = uZMinM + vBaseElev * 1000.0;
 
@@ -790,12 +806,7 @@ export class GlacierScene {
           wetSurface=max(wetSurface,.64*iceFilm);
           // Projected moving 3D cloud shadows gliding across the glacier & cliffs along the true sun vector!
           float cloudShadow = 1.0;
-          if (uCloudShadowAmt > 0.08 && uDaylight > 0.08) {
-            vec2 shP = vObjPos.xz + uSunDir.xz * ((3.5 - vObjPos.y) / max(uSunDir.y, 0.24));
-            float cn = fbm(shP * 0.25 - uDrift*.25);
-            float cMask = smoothstep(0.66 - uCloudShadowAmt * 0.42, 0.84, cn);
-            cloudShadow = 1.0 - cMask * uCloudShadowAmt * 0.46 * uDaylight;
-          }
+            cloudShadow=deckShadow(vObjPos,uSunDir);
 
           if (uMode < 0.5) {
             // Photorealistic Canadian Rockies detail synthesis:
@@ -810,25 +821,35 @@ export class GlacierScene {
             float rockLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
             // Shift high alpine limestone rock away from muddy warm brown toward authentic cool Rockies slate-gray limestone!
             vec3 slateRock = vec3(rockLuma * 0.90, rockLuma * 0.95, rockLuma * 1.05);
-            diffuseColor.rgb = mix(diffuseColor.rgb, slateRock, rockMask * highRock * 0.58);
+            diffuseColor.rgb = mix(diffuseColor.rgb, slateRock, rockMask * highRock * 0.48);
+            float plants=uEpisode*rockMask*smoothstep(.035,.26,msk.b)*(1.-highRock);
+            vec3 moraine=vec3(1.09,1.02,.91)*rockLuma;
+            diffuseColor.rgb=mix(diffuseColor.rgb,moraine,rockMask*(1.-highRock)*.24);
+            diffuseColor.rgb=mix(diffuseColor.rgb,rockLuma*vec3(.70,1.06,.53),plants*.68);
             // Darken sharp rock gullies/fractures and brighten limestone ridges subtly
             float ridgeAccent = mix(0.84, 1.14, clamp(topoCurv, 0.0, 1.0));
             diffuseColor.rgb = max(vec3(0.008), diffuseColor.rgb * mix(microShade, rockDetailMod * ridgeAccent, rockMask));
 
             // Crisp glacial ice crevasses & ogive bands + snow texture balance
-            vec2 flowUV=vec2(dot(vObjPos.xz,vec2(.61,-.79)),dot(vObjPos.xz,vec2(.79,.61)));
+            vec2 axis=vec2(sin(vFlow),-cos(vFlow));
+            vec2 flowUV=vec2(dot(vObjPos.xz,axis),dot(vObjPos.xz,vec2(-axis.y,axis.x)));
             float iceCrev=smoothstep(.018,.081,abs(fbm2(flowUV*vec2(19.,5.)+vnoise(flowUV*3.))-.44));
             vec3 weights=pow(abs(normalize(cross(dFdx(vObjPos),dFdy(vObjPos)))),vec3(4.));
             weights/=max(.0001,dot(weights,vec3(1.)));
             vec3 crag=vec3(fbm2(vObjPos.zy*vec2(16.,68.)),screeDetail,fbm2(vObjPos.xy*vec2(14.,75.)));
-            float nearWeight=1.-smoothstep(.8,5.,distance(vObjPos,cameraPosition));
+            float nearWeight=(1.-smoothstep(.8,5.,distance(vObjPos,cameraPosition)))*
+              (1.-smoothstep(.006,.030,length(fwidth(flowUV))));
             diffuseColor.rgb*=1.+nearWeight*rockMask*.54*(dot(crag,weights)-.5);
             diffuseColor.rgb*=1.+nearWeight*isIce*(vnoise(flowUV*vec2(80.,29.))-.5)*.18;
             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.88, 0.93, 0.99), isSnow * 0.36);
-            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * mix(vec3(0.68, 0.84, 0.98), vec3(0.96, 1.01, 1.06), iceCrev), isIce * 0.46);
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * mix(vec3(0.68, 0.84, 0.98), vec3(0.96, 1.01, 1.06), iceCrev), isIce * (.16+.30*nearWeight));
 
             // Depth shading inside synthetic fractures. Suppress subpixel detail at distance.
             float fissure=(1.-iceCrev)*nearWeight*isIce*(1.-freshSnow);
+            float debris=smoothstep(.46,.68,1.-visAlb)*isIce*(1.-freshSnow);
+            float seam=smoothstep(.56,.82,fbm2(flowUV*vec2(1.6,21.))+.18*(grain-.5));
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.115,.102,.083),debris*seam*.40);
+            diffuseColor.rgb*=1.-iceFilm*.13;
             float shadowDepth=clamp(fissure*(.5+.5*ledgeTex),0.,1.);
             vec3 transmission=exp(-vec3(1.9,.68,.35)*shadowDepth);
             diffuseColor.rgb*=transmission;
@@ -902,7 +923,7 @@ export class GlacierScene {
           `#include <roughnessmap_fragment>
           float rVal = 0.88;
           rVal = mix(rVal, 0.62, isSnow);
-          rVal = mix(rVal, 0.28, isIce);
+            rVal = mix(rVal, 0.39-.24*iceFilm, isIce);
           rVal = mix(rVal, 0.70-.16*snowAge-.18*waterFilm, freshSnow * 0.75);
           rVal = mix(rVal, 0.06, isLake);
           rVal = mix(rVal, 0.85, clamp(localDepNorm * 0.32 * isCryo, 0.0, 0.5));
@@ -1050,6 +1071,7 @@ export class GlacierScene {
               }
             }
             gl_FragColor.rgb=valley(gl_FragColor.rgb,vObjPos);
+            gl_FragColor.rgb=traverseDeck(gl_FragColor.rgb,rayVec,sDir,uDaylight,uTwilight);
           }
           #include <tonemapping_fragment>
           if (uMode > .5 && uMode < 1.5){
@@ -1102,7 +1124,7 @@ export class GlacierScene {
     this.skirtGeo = skirtGeo;
     this.skirtBaseRim = new Float32Array(baseRim);
 
-    const skirtMat = new THREE.MeshStandardMaterial({ color: 0x121924, roughness: 0.88, metalness: 0.08, side: THREE.DoubleSide });
+    const skirtMat = new THREE.MeshStandardMaterial({ color: 0x364758, emissive: 0x141e2a, roughness: 0.96, metalness: 0.0, side: THREE.DoubleSide });
     this.skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
     this.skirtMesh.castShadow = true;
     this.skirtMesh.receiveShadow = true;
@@ -1169,6 +1191,7 @@ export class GlacierScene {
     this.ringGeo = geo;
 
     this.ringUniforms = {
+      ...this.volume,
       uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uRingAoTex: { value: this.ringAoTex },
@@ -1256,6 +1279,7 @@ export class GlacierScene {
             if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
             return exp(-agl/.75-height*.30);
           }
+          ${deckGLSL}
           ${valleyMist}
         void main() {
           if (uRingAlpha < 0.02) discard;
@@ -1296,11 +1320,7 @@ export class GlacierScene {
           vec3 sDir = normalize(uSunDir);
           float ndl = max(dot(N, sDir), 0.0);
           float cloudSh = 1.0;
-          if (uCloudShadowAmt > 0.08 && uDaylight > 0.08) {
-            vec2 shP = vWorldPos.xz + sDir.xz * ((3.5 - vWorldPos.y) / max(sDir.y, 0.24));
-            float cn = fbm(shP * 0.25 - uDrift*.25);
-            cloudSh = 1.0 - smoothstep(0.66 - uCloudShadowAmt * 0.42, 0.84, cn) * uCloudShadowAmt * 0.45 * uDaylight;
-          }
+          cloudSh=deckShadow(vWorldPos,sDir);
           float aoWeight = mix(0.45, 1.06, pow(clamp(svfAo, 0.0, 1.0), 1.15));
           vec3 sunTint = mix(vec3(0.14, 0.24, 0.48), mix(vec3(1.06, 0.96, 0.78), vec3(1.18, 0.54, 0.20), uTwilight * 0.65), uDaylight);
           vec3 ambCol = mix(vec3(0.015, 0.028, 0.065), vec3(0.26, 0.38, 0.54), uDaylight) * aoWeight;
@@ -1372,7 +1392,8 @@ export class GlacierScene {
             }
           }
 
-          gl_FragColor = vec4(valley(col,vWorldPos), outerFade * uRingAlpha);
+          vec3 fogged=valley(col,vWorldPos);
+          gl_FragColor=vec4(traverseDeck(fogged,rayVec,sDir,uDaylight,uTwilight),outerFade*uRingAlpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -1773,7 +1794,7 @@ export class GlacierScene {
 
           float pattern = mix(rainMask, snowMask, isSnowZone);
           float baseOp = mix(0.16, 0.26, isSnowZone) * clamp(uIntensity * 0.85, 0.0, 1.0);
-          float alpha = pattern * envX * envY * groundSoft * nearFade * baseOp;
+          float alpha = pattern * envX * envY * groundSoft * nearFade * baseOp * .64;
           if (alpha < 0.003) discard;
 
           // Rain virga = cool translucent slate-blue veil; snow squall = bright frosty alpine whiteout
@@ -2176,7 +2197,7 @@ export class GlacierScene {
 
           float fadeV = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.88, 1.0, t));
           float opacity = isNear > 0.5 ? 0.78 : 0.42;
-          vAlpha = isAct * scaleGate * aboveGround * inBlock * snowZone * distFade * fadeV * clamp(uIntensity * 0.95, 0.0, 1.0) * opacity;
+          vAlpha = (1.-smoothstep(1.0,5.0,camDist)*.90)* isAct * scaleGate * aboveGround * inBlock * snowZone * distFade * fadeV * clamp(uIntensity * 0.95, 0.0, 1.0) * opacity;
           vVariant = floor(aVariant);
           vRot = uTime * (0.7 + fract(aVariant) * 1.4) + ph1;
 
@@ -2188,7 +2209,7 @@ export class GlacierScene {
             ? (3.2 * aSeed.z * uPixelRatio) * (2.2 / max(-mv.z, 0.45))
             : (2.2 * aSeed.z * uPixelRatio) * (5.5 / max(-mv.z, 1.8));
           float maxPx = isNear > 0.5 ? (10.5 * uPixelRatio) : (3.6 * uPixelRatio);
-          gl_PointSize = clamp(rawSz, 1.3 * uPixelRatio, maxPx) * step(0.008, vAlpha);
+          gl_PointSize = clamp(rawSz, .76 * uPixelRatio, maxPx) * step(0.008, vAlpha);
         }
       `,
       fragmentShader: `
@@ -2223,14 +2244,21 @@ export class GlacierScene {
     this.scene.add(this.snowPoints);
   }
 
+  _webFov() {
+    // Match the centre crop of the archive in CSS object-fit: cover.
+    return THREE.MathUtils.radToDeg(2*Math.atan(Math.min(277,700/this.camera.aspect)/(2*398.998)));
+  }
+
   _initCameraPresets() {
 
     const awsY0 = this._sampleDemXZ(1.15, -1.45);
 
-    const webY0 = this._sampleDemXZ(2.82, -3.45);
+    const webAngle=-6.65446*Math.PI/180, webPitch=10.1522*Math.PI/180;
+    const webPos=new THREE.Vector3(2.64945,.127881*this.state.exag,-3.16012);
+    const webLook=webPos.clone().add(new THREE.Vector3(4*Math.sin(webAngle),4*Math.tan(webPitch),4*Math.cos(webAngle)));
     this.presets = {
       block:     { pos: new THREE.Vector3(9.4, 8.5, -10.3),  target: new THREE.Vector3(0.0, 0.55, 0.15),  fov: 38 },
-      webcam:    { pos: new THREE.Vector3(2.82, webY0 * this.state.exag + .012, -3.45), target: new THREE.Vector3(.85,webY0*this.state.exag+.26,-.25), fov: 49 },
+      webcam:    { pos:webPos, target:webLook, fov:this._webFov() },
       onglacier: { pos: new THREE.Vector3(1.15, awsY0*this.state.exag+.035,-1.45), target: new THREE.Vector3(-1.35,awsY0*this.state.exag+.53,1.25), fov: 50 },
       field: { pos:new THREE.Vector3(1.15,awsY0*this.state.exag+.0017,-1.45), target:new THREE.Vector3(-.35,awsY0*this.state.exag+.32,.3), fov:61 },
       flyover:   { pos: new THREE.Vector3(3.55, 2.60, -5.40),  target: new THREE.Vector3(-0.6, .31, 0.8),  fov: 44 },
@@ -2268,6 +2296,7 @@ export class GlacierScene {
       this.ringGeo.computeVertexNormals();
       this.ringUniforms.uExag.value = exag;
     }
+    updateRelief(this);
     this._syncCloudCeiling();
     this._initCameraPresets();
     if(["field","webcam","onglacier"].includes(this.view))this.flyTo(this.view,true);
@@ -2280,7 +2309,7 @@ export class GlacierScene {
     this.virgaUniforms.uCloudTopY.value = 3.55 - storm * 0.72 + exagOff;
   }
 
-  setMode(mode) { this.state.mode = mode; this.terrainUniforms.uMode.value = mode; }
+  setMode(mode) { this.state.mode = mode; this.terrainUniforms.uMode.value = mode; updateRelief(this); }
   setContours(on) { this.state.contours = on; this.terrainUniforms.uContours.value = on ? 1.0 : 0.0; }
   setShowSmoke(on) {
     this.state.showSmoke = on;
@@ -2570,6 +2599,11 @@ export class GlacierScene {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.camera.aspect = this.width / Math.max(this.height, 1);
+    this.presets.webcam.fov=this._webFov();
+    if (this.view==="webcam") {
+      if(this._camAnim)this._camAnim.toFov=this.presets.webcam.fov;
+      else this.camera.fov=this.presets.webcam.fov;
+    }
     const span=5.75*Math.max(1,1/this.camera.aspect);
     Object.assign(this.mapCamera,{left:-span*this.camera.aspect,right:span*this.camera.aspect,top:span,bottom:-span});
     this.mapCamera.updateProjectionMatrix();
@@ -2653,11 +2687,15 @@ export class GlacierScene {
     );
     // Avoid stacking an opaque bank of billboards over the valley mist.
     this.cloudUniforms.uPuffGain.value = 1 - .62 * overview * smoothstep(0, .24, mist);
-    const wet=!analytical && this.state.showPrecip && this.state.precipMmH>.02;
+    const mapView=this.view==="top";
+    cloudState(this.volume,this.state,overview,this.state.showClouds&&!analytical&&!mapView,this.quality,this.drift);
+    this.skyDome.visible=!mapView;
+    this.scene.background=mapView ? (this.mapColor??=new THREE.Color(0x172536)) : null;
+    const wet=!analytical && !mapView && this.state.showPrecip && this.state.precipMmH>.02;
     this.rainLines.visible=wet&&immersion>.01;
     this.snowPoints.visible=wet&&midVisible>.01;
     this.virgaMesh.visible=wet;
-    this.cloudGroup.visible=!analytical&&this.state.showClouds&&Math.max(this.state.cloudLow,this.state.cloudMid,this.state.precipMmH)>.01;
+    this.cloudGroup.visible=false; // low clouds integrated on the view ray
     this.sunGroup.visible=!analytical&&this.view!=="top"&&this.state.showSunArc;
     if(analytical && this.ringMesh)this.ringMesh.visible=false;
     for (const u of [this.skyUniforms,this.terrainUniforms,this.ringUniforms,this.cloudUniforms,

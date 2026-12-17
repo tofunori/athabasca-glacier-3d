@@ -93,7 +93,7 @@ export function guided(seconds){
   const points=[[0,11],[5,11.5],[5.001,23],[10,24],[17,30],[23,31],[31,37],[36,40],[41,57],[46,61],[50,62]];
   const x=clamp(seconds,0,50);
   const i=points.findIndex(p=>p[0]>=x);
-  if(!i)return 23;
+  if(!i)return points[0][1];
   const [a,b]=points[i-1], [c,d]=points[i];
   return b+(x-a)*(d-b)/(c-a);
 }

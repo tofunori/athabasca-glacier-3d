@@ -1,0 +1,63 @@
+name: Préparer Athabasca pour GitHub Pages
+on:
+  push:
+    branches: ['build/pages-8eee2979']
+    paths: ['.github/workflows/preparer-pages.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8eee2979f2619d4193269d1ea0f2e6228fb5dedf'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python cloud/manifest.py --check && npm ci --ignore-scripts --no-audit --no-fund && npm test && npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: |
+            dist/index.html
+            dist/assets/index-*.js
+            dist/assets/index-*.css
+          retention-days: 2
+  prepare:
+    runs-on: ubuntu-24.04
+    needs: build
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle
+          path: site
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs=require('node:fs')
+            const repo=context.repo
+            const base='b32f93a940f29550b93d1cd983f2608ded04170b'
+            const read=async ref=>(await github.rest.git.getRef({...repo,ref:'heads/'+ref})).data.object.sha
+            if(await read('gh-pages')!==base || await read('main')!=='8eee2979f2619d4193269d1ea0f2e6228fb5dedf') throw Error('Révision modifiée')
+            const parent=(await github.rest.git.getCommit({...repo,commit_sha:base})).data
+            const html=fs.readFileSync('site/index.html','utf8')
+            const paths=Array.from(html.matchAll(/\.\/(assets\/index-[\w-]+\.(?:css|js))"/g),m=>m[1])
+            if(paths.length!==2||!html.includes('id="btnAnalysis"')) throw Error('Contenu inattendu')
+            const tree=[]
+            const both=(path,sha)=>{for(const prefix of ['', 'v2/'])tree.push({path:prefix+path,sha,type:'blob',mode:'100644'})}
+            for(const path of ['index.html',...paths]){
+              const content=fs.readFileSync('site/'+path,'base64')
+              const {data:{sha}}=await github.rest.git.createBlob({...repo,content,encoding:'base64'})
+              both(path,sha)
+              core.info('BUNDLE '+path+' '+sha)
+            }
+            both('terrain2018.webp','714957ab7024f53ee8996a43b024c5aca58b016e')
+            const treeSha=(await github.rest.git.createTree({...repo,base_tree:parent.tree.sha,tree})).data.sha
+            const proposal=(await github.rest.git.createCommit({...repo,message:'Déploie Athabasca 3D depuis 8eee2979 à la racine et dans v2',tree:treeSha,parents:[base]})).data
+            core.info('CANDIDATE '+proposal.sha)

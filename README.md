@@ -6,6 +6,8 @@ Explorer le glacier Athabasca dans le champ de glace Columbia, suivre un épisod
 
 ![Survol du glacier Athabasca](docs/observatoire.jpg)
 
+[Visibilité et fumée · courbes et photos](https://tofunori.github.io/athabasca-glacier-3d/visibilite.html) · [Comparaison RAQDPS et webcam](docs/visibilite.md)
+
 ## Prise en main
 
 - **Récit · 50 s** suit le panache et les précipitations du 17 au 19 août 2023.

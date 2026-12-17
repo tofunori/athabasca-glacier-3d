@@ -1,3 +1,5 @@
+import {resolveSmoke} from "./smoke.js";
+import evidence from "./visibility.json";
 import {surfaceManager, surveyField, displayDate} from "./surface.js";
 import {analyze} from "./analysis.js";
 import {sun,clamp,driftAt,stockAt,snowStateAt,chapter,guided,sourceType,isDemo,validateArchive} from "./physics.js";
@@ -240,7 +242,7 @@ function describePhase(epId, s, labMode) {
   if(sun(s.date,s.hour).el<=0){
     if (s.wetRate >= 2.0) return "Lessivage nocturne intense";
     if (s.precip >= 0.4) return s.rainSnowM < 2350 ? "Neige nocturne" : "Pluie nocturne · neige en altitude";
-    if (s.pm25 !== null && s.pm25 >= 50) return `Fumée nocturne (${Math.round(s.pm25)} µg/m³)`;
+    if (s.pm25 !== null && s.pm25 >= 50) return `PM₂,₅ modélisées (${Math.round(s.pm25)} µg/m³)`;
     return s.cloud > 0.65 ? "Nuit alpine couverte" : "Nuit alpine étoilée";
   }
   if (s.precip >= 0.45) {
@@ -250,11 +252,11 @@ function describePhase(epId, s, labMode) {
   }
   if (epId === "2024-07-22_29" && s.plume > 0.72) return "Panache illustratif Jasper";
   if (s.pm25 !== null && s.pm25 < 2.0 && (s.daod ?? 0) < 0.02) {
-    return s.snowPackMm >= 2.5 ? `${wmoTxt || "Air pur"} · neige fraîche` : `${wmoTxt || "Air alpin limpide"}`;
+    return s.snowPackMm >= 2.5 ? `${wmoTxt || "Signal faible"} · neige fraîche` : `${wmoTxt || "Faible signal de feux"}`;
   }
-  if (s.pm25 !== null && s.pm25 >= 80) return `Panache extrême · ${Math.round(s.pm25)} µg/m³`;
-  if (s.plume > 0.55) return "Fumée dense · dépôt sec";
-  if (s.pm25 !== null && s.pm25 >= 8) return `Brume de feux · ${wmoTxt || "dépôt sec"}`;
+  if (s.pm25 !== null && s.pm25 >= 80) return `PM₂,₅ modélisées · ${Math.round(s.pm25)} µg/m³`;
+  if (s.plume > 0.55) return "Fumée modélisée";
+  if (s.pm25 !== null && s.pm25 >= 8) return `Fumée modélisée · ${wmoTxt || "temps sec"}`;
   if (s.snowPackMm >= 3 && s.ta > 4.0) return "Fonte de la neige fraîche";
   return wmoTxt || "Évolution météo";
 }
@@ -754,6 +756,39 @@ async function boot() {
       valLabWind.textContent = `${fmtFr(s.u, 1)} m/s`;
     }
 
+    const airMode=$("airMode"),airSwitch=$("airSwitch"),profile=$("profile");
+    if(new URLSearchParams(location.search).get("air")==="model")airMode.value="model";
+    function displayAir(ep,s,air){
+      const photo=airMode.value==="photo";
+      const muted=!glacier.state.showSmoke;
+      const demo=isDemo(ep);
+      const name=demo?"Illustration":"RAQDPS";
+      const applied=photo && air.weight>0 && air.original>.07;
+      const tag=muted?"Masquée":labActive?"Manuelle":ep.isLive?"Sans données":
+        applied?"Avec webcam":photo?"Auto · "+name:name;
+      airSwitch.disabled=muted||labActive||!!ep.isLive;
+      airSwitch.textContent="Fumée · "+tag+(airSwitch.disabled?"":" ⇄");
+      airSwitch.setAttribute("aria-pressed",String(photo));
+      airMode.disabled=airSwitch.disabled;
+      profile.disabled=muted||!!ep.isLive&&!labActive;
+      const row=ep.hours[Math.round(s.t)];
+      const status=muted?"Fumée masquée":labActive?"Densité manuelle":ep.isLive?"Fumée indisponible":
+        !photo?name+" · aucune correction photo":
+        !air.current?name+" · sans photo exploitable":
+        air.weight===0?name+" · photo non concluante":
+        applied?name+" · voile atténué par la webcam":name+" · voile déjà faible";
+      const details=air.current && !ep.isLive ? stamp(row)+" · pixels bleus dans la bande de ciel "+air.current[0]+" % · contraste "+fmtFr(air.current[1]/100,2):"";
+      $("airStatus").textContent=status;
+      $("airMetrics").textContent=details;
+      $("airProfile").textContent=profile.disabled?"":(air.low<0?"Répartition uniforme sur 3 km":
+        "Part simulée en vallée · "+Math.round(air.low*100)+" %")+
+        " · τ visuel "+fmtFr(air.tau,2);
+      airSwitch.title=status+" · "+(photo?"Passer au modèle seul":"Activer la correction webcam");
+      airSwitch.dataset.source=applied&&!muted?"photo":tag;
+    }
+    airSwitch.onclick=()=>{airMode.value=airMode.value==="photo"?"model":"photo";syncTimeUI()};
+    airMode.onchange=profile.onchange=()=>syncTimeUI();
+
     function syncTimeUI() {
       needsRender=true;
       const ep = meta.episodes[currentEpId];
@@ -794,11 +829,15 @@ async function boot() {
       const sunTrans=isDay?clamp(s.sw/Math.max(swClear,1)):0;
       const maskPct = isDay ? Math.max(0, Math.min(99, Math.round((1.0 - sunTrans) * 100))) : 100;
 
+      const air=resolveSmoke(s,evidence[currentEpId],airMode.value,profile.value,labActive);
+      glacier.profile=air.low;
+      glacier.opticalDepth=air.tau;
+      displayAir(ep,s,air);
       glacier.setMeteorology({
         t:s.t,date:s.date,offset:ep.offset??-6,humidity:s.rh,drift:driftAt(ep,s.t),stocks:stockAt(ep,s.t),snowState:labActive?null:snowStateAt(ep,s.t),
         hour: s.hour,
         depCumFrac: s.depCumFrac,
-        plumeDensity: s.plume,
+        plumeDensity: air.sky,
         cloudCover: s.cloud,
         cloudLow: s.clLow,
         cloudMid: s.clMid,
@@ -834,7 +873,7 @@ async function boot() {
       } else {
         const maskStr = maskPct <= 10 ? "Clair" : `−${maskPct} %`;
         kpiSwLw.textContent = `${Math.round(s.sw)} W/m² · ${maskStr}`;
-        if (s.plume > 0.45 && s.cloud < 0.65) {
+        if (air.sky > 0.28 && s.cloud < 0.65) {
           sunDot.style.backgroundColor = "#f97316";
           sunDot.style.boxShadow = `0 0 ${Math.round(4 + 6 * sunTrans)}px rgba(249,115,22,0.85)`;
         } else if (maskPct >= 45) {
@@ -850,7 +889,7 @@ async function boot() {
       if (labActive) kpiSmoke.textContent = `Manuel · ${Math.round(s.plume * 100)} %`;
       else if (ep.isLive) kpiSmoke.textContent = `Nuages ${Math.round(s.cloud * 100)} %`;
       else if (s.pm25 === null) kpiSmoke.textContent = `Illust. · ${Math.round(s.plume * 100)} %`;
-      else if (s.pm25 < 1.5 && (s.daod ?? 0) < 0.02) kpiSmoke.textContent = `Air pur · ${fmtFr(s.pm25, 1)}`;
+      else if (s.pm25 < 1.5 && (s.daod ?? 0) < 0.02) kpiSmoke.textContent = `Signal faible · ${fmtFr(s.pm25, 1)}`;
       else {
         const aodStr = s.daod && s.daod >= 0.03 ? ` · ${fmtFr(s.daod, 2)}` : "";
         kpiSmoke.textContent = `${fmtFr(s.pm25, s.pm25 >= 10 ? 0 : 1)} µg/m³${aodStr}`;
@@ -1034,7 +1073,7 @@ async function boot() {
       analyze($("analysis"),meta.episodes[currentEpId],currentT,i=>{currentT=i;syncTimeUI()},
         i=>activateEpisode("2018-08-21_28",i));
     };
-    $("profile").onchange=e=>glacier.profile=+e.target.value;
+
     function renderStory(seconds){
       storyTime=clamp(seconds,0,50);
       currentT=guided(storyTime);
@@ -1083,7 +1122,7 @@ async function boot() {
         el.checked=["Clouds","Smoke","Precip","Shadows"].includes(id);
         el.dispatchEvent(new Event("change"));
       }
-      $("profile").value="0";glacier.profile=0;
+      profile.value="auto";
       activateEpisode("2023-08-17_24",23);
       setPresentationMode(true);
       storyStart=studio?null:performance.now();renderStory(0);
@@ -1137,7 +1176,7 @@ async function boot() {
     slBoost.addEventListener("input", () => { const v = parseFloat(slBoost.value); valBoost.textContent = `${fmtFr(v, 1)}×`; glacier.setBoost(v); });
 
     document.getElementById("chkClouds").addEventListener("change", (e) => glacier.setShowClouds(e.target.checked));
-    document.getElementById("chkSmoke").addEventListener("change", (e) => glacier.setShowSmoke(e.target.checked));
+    document.getElementById("chkSmoke").addEventListener("change", (e) => { glacier.setShowSmoke(e.target.checked);syncTimeUI(); });
     document.getElementById("chkPrecip").addEventListener("change", (e) => glacier.setShowPrecip(e.target.checked));
     document.getElementById("chkSunArc").addEventListener("change", (e) => glacier.setShowSunArc(e.target.checked));
     document.getElementById("chkIsotherm").addEventListener("change", (e) => glacier.setShowIsotherm(e.target.checked));
@@ -1158,6 +1197,7 @@ async function boot() {
       glacier.setExaggeration(1);glacier.setBoost(1);glacier.flyTo("flyover",true);
       glacier.state.spin = false; document.getElementById("chkSpin").checked = false;
       setSurfaceMode(0);
+      profile.value="auto";
       syncTimeUI();
     });
 
@@ -1191,6 +1231,7 @@ async function boot() {
     await changingSurface;
     presetBtns.forEach(b=>b.classList.toggle("active",b.dataset.preset===initialView));
     glacier.flyTo(initialView,true);
+    if(!studio && startQuery.get("cam")==="1")setWebcamVisible(true);
     if(studio){
       window.seekStory=seconds=>{if(storyTime===null)startStory();renderStory(seconds);glacier.update(0)};
       window.drawFrame=()=>glacier.update(0);

@@ -1,3 +1,39 @@
+// Normalized inverse-kilometre profiles. Integrate the line of sight in
+// unexaggerated scene units, with the same extinction on both terrain meshes.
+const opticalVolume = /* glsl */ `
+  uniform float uTau;
+  float aerosolProfile(vec3 p){
+    float z=max(0.,p.y/uExag-groundLevel(p.xz));
+    if(uProfile<0.) return z<3. ? 1./3. : 0.;
+    float lower=exp(-z/.85)/.85;
+    float upper=exp(-.5*pow(abs(z-1.85)/.48,2.));
+    return mix(upper/1.2031,lower,uProfile);
+  }
+  vec3 integrateSmoke(vec3 rgb,vec3 target,vec3 sunDir){
+    if(uTau<.0001 || isOrthographic) return rgb;
+    vec3 ray=target-cameraPosition;
+    float lengthKm=length(vec3(ray.x,ray.y/uExag,ray.z));
+    if(lengthKm<.001) return rgb;
+    // Clip empty space above the highest terrain + the aerosol layers.
+    float start=0.;
+    if(cameraPosition.y>5.5*uExag){
+      if(target.y>=5.5*uExag) return rgb;
+      start=clamp((cameraPosition.y-5.5*uExag)/(cameraPosition.y-target.y),0.,1.);
+    }
+    float depth=0.;
+    float ds=(1.-start)/12.;
+    for(int i=0;i<12;i++){
+      vec3 p=cameraPosition+ray*(start+(float(i)+.5)*ds);
+      depth+=aerosolProfile(p);
+    }
+    float transmission=exp(-uTau*depth*lengthKm*ds);
+    float forwardGlow=pow(max(0.,dot(normalize(ray),sunDir)),5.);
+    vec3 scatter=mix(vec3(.39,.445,.51),vec3(.69,.63,.52),.18+.60*forwardGlow);
+    scatter=mix(scatter,vec3(.68,.40,.23),uTwilight*.55);
+    scatter=mix(vec3(.005,.010,.017),scatter*(1.-.32*uCloudShadowAmt),uDaylight);
+    return mix(scatter,rgb,transmission);
+  }
+`;
 import {atmosphere, cloudState, deckGLSL} from "./atmosphere.js";
 import {refine, updateRelief} from "./surface.js";
 import { sun, seeded, clamp } from "./physics.js";
@@ -41,7 +77,7 @@ const valleyMist = /* glsl */ `
  *   procedural world-space micro-normals (limestone strata, glacial ogives/crevasses, wind sastrugi, lake waves),
  *   glacial ice subsurface scattering (SSS), aspect-aware snow accumulation/meltback, and animated Lac Sunwapta
  * - Seamless 35x35 km surrounding Canadian Rockies (320x320 GLO-30 + 16-azimuth SVF AO)
- * - True 8-step 3D Volumetric Ray-Marched Wildfire Smoke (Beer-Lambert + Henyey-Greenstein Mie forward glow, ZERO flat sheets!)
+ * - True 12-step 3D Volumetric Ray-Marched Wildfire Smoke (Beer-Lambert + Henyey-Greenstein Mie forward glow, ZERO flat sheets!)
  * - 3D low cloud density, solar extinction and a separate high cloud layer
  * - Multi-scale realistic rain & snow (virga curtains, near-field velocity streaks, fluttering snowflakes, mist & spindrift)
  */
@@ -50,7 +86,8 @@ export class GlacierScene {
     this.random = seeded();
     this.drift = new THREE.Vector2();
     this.bands = new THREE.Vector3();
-    this.profile = 0;
+    this.profile = .5;
+    this.opticalDepth = 0;
     this.split = null;
     this.clock = 0;
     this.view = 'block';
@@ -297,20 +334,19 @@ export class GlacierScene {
           vec3 skyStorm = mix(stormZen, stormHor, horiz);
 
           // Wildfire smoke linear sky + Henyey-Greenstein Mie forward sun-glow
-          // Calibrated against real Columbia Icefield Skaping webcam: moderate smoke = luminous milky pearlescent silver-cream; heavy smoke (>0.55) = golden-amber copper!
           float g = 0.62;
           float hg = (1.0 - g * g) / pow(max(0.22, 1.0 + g * g - 2.0 * g * dot(d, sDir)), 1.5);
           float mieGlow = clamp((hg - 0.32) * 0.22, 0.0, 0.72);
-          float heavyS = smoothstep(0.48, 0.92, uSmoke);
-          vec3 smokeZen = mix(vec3(0.26, 0.29, 0.33), vec3(0.24, 0.16, 0.10), heavyS);
-          vec3 smokeHorBase = mix(vec3(0.50, 0.51, 0.51), vec3(0.64, 0.55, 0.42), clamp(0.28 + 0.50 * mieGlow + 0.45 * uSmoke, 0.0, 1.0));
+          float heavyS = uSmoke * uSmoke * (.18 + .82*uTwilight);
+          vec3 smokeZen = mix(vec3(0.26, 0.29, 0.33), vec3(0.48, 0.44, 0.37), heavyS);
+          vec3 smokeHorBase = mix(vec3(0.50, 0.51, 0.51), vec3(0.59, 0.575, 0.55), clamp(0.28 + 0.50 * mieGlow + 0.45 * uSmoke, 0.0, 1.0));
           vec3 smokeHor = mix(smokeHorBase, vec3(0.72, 0.40, 0.16), heavyS * 0.80);
           vec3 skySmoke = mix(smokeZen, smokeHor, pow(1.0 - max(h, 0.0), 1.9));
 
           vec3 daySky = mix(skyClear, skyStorm, clamp(uCloud * 0.78, 0.0, 1.0));
           daySky = mix(daySky, skySmoke, clamp(uSmoke * 0.82, 0.0, 1.0));
           // Dense trapped alpine horizon smoke veil matching the 35 km Rockies outer rim identically!
-          vec3 veilCol = mix(vec3(0.48, 0.50, 0.51), vec3(0.60, 0.54, 0.44), clamp(0.24 + 0.52 * mieGlow + 0.40 * uSmoke, 0.0, 1.0));
+          vec3 veilCol = mix(vec3(0.48, 0.50, 0.51), vec3(0.57, 0.56, 0.54), clamp(0.24 + 0.52 * mieGlow + 0.40 * uSmoke, 0.0, 1.0));
           veilCol = mix(veilCol, vec3(0.66, 0.38, 0.16), heavyS * 0.75);
           daySky = mix(daySky, veilCol, lowBand * clamp(uSmoke * 0.92, 0.0, 0.90));
 
@@ -582,7 +618,7 @@ export class GlacierScene {
 
     this.terrainUniforms = {
       ...this.volume,
-      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
+      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:.5}, uTau:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uStock:{value:new THREE.Vector3()},
       uSnowBands:{value:[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()]},
@@ -706,13 +742,7 @@ export class GlacierScene {
             float border=1.-smoothstep(5.15,5.5,max(abs(p.x),abs(p.y)));
             return texture2D(uLocalDem,clamp(.5+p/11.,0.,1.)).r*uLocalRange*border;
           }
-          float density(vec3 p){
-            float height=p.y/uExag;
-            float agl=max(0.,height-groundLevel(p.xz));
-            if(uProfile>1.5)return .52;
-            if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
-            return exp(-agl/.75-height*.30);
-          }
+          ${opticalVolume}
           ${deckGLSL}
           ${valleyMist}
           uniform vec3 uStock;
@@ -1007,7 +1037,7 @@ export class GlacierScene {
         )
         .replace(
           "#include <tonemapping_fragment>",
-          `// Unified Linear-Space Physical Rayleigh Aerial Perspective + 8-Step True 3D Volumetric Ray-Marched Wildfire Smoke!
+          `// Unified Linear-Space Physical Rayleigh Aerial Perspective + 12-Step True 3D Volumetric Ray-Marched Wildfire Smoke!
 
           if (uMode < 0.5) {
             vec3 rayVec = vObjPos - cameraPosition;
@@ -1023,63 +1053,7 @@ export class GlacierScene {
             gl_FragColor.rgb = mix(gl_FragColor.rgb, rayleighCol, rayleighT);
 
 
-            // Moderate smoke = luminous milky pearlescent silver-cream veil; heavy plume (>0.55) = warm golden-amber copper!
-            if (uSmokeHaze > 0.015) {
-              float yTop = 2.95 * uExag;
-              float y0 = cameraPosition.y;
-              float y1 = vObjPos.y;
-              float tEnter = 0.0;
-              float tExit = rayLen;
-              bool hitVol = true;
-              if (y0 > yTop && y1 >= yTop) {
-                hitVol = false;
-              } else if (y0 > yTop && y1 < yTop) {
-                tEnter = rayLen * clamp((y0 - yTop) / max(y0 - y1, 0.001), 0.0, 1.0);
-              } else if (y0 < yTop && y1 > yTop) {
-                tExit = rayLen * clamp((yTop - y0) / max(y1 - y0, 0.001), 0.0, 1.0);
-              }
-
-              if (hitVol && tExit > tEnter + 0.02) {
-                float segLen = tExit - tEnter;
-                float stepLen = segLen / 8.0;
-                float H = 1.12 * uExag;
-                float extBase = 0.080 + 0.62 * pow(uSmokeHaze, 0.86);
-                float cosT = dot(rayDir, sDir);
-                float g = 0.62;
-                float hg = (1.0 - g * g) / pow(max(0.22, 1.0 + g * g - 2.0 * g * cosT), 1.5);
-                float sunGlow = clamp((hg - 0.32) * 0.24, 0.0, 0.72);
-                float heavyS = smoothstep(0.48, 0.92, uSmokeHaze);
-
-                vec3 smokePearl = vec3(0.49, 0.51, 0.52);
-                vec3 smokeCream = vec3(0.62, 0.55, 0.44);
-                vec3 smokeAmber = vec3(0.68, 0.37, 0.14);
-                vec3 baseInscatter = mix(smokePearl, smokeCream, clamp(0.22 + 0.52 * sunGlow + 0.42 * uSmokeHaze, 0.0, 1.0));
-                baseInscatter = mix(baseInscatter, smokeAmber, heavyS * 0.78);
-                baseInscatter *= (1.0 - uCloudShadowAmt * 0.18);
-                vec3 nightInscatter = vec3(0.009, 0.011, 0.016);
-
-                float trans = 1.0;
-                vec3 accumLight = vec3(0.0);
-                vec2 windDrift = uDrift*.24;
-                for (int i = 0; i < 8; i++) {
-                  float t = tEnter + (float(i) + 0.5) * stepLen;
-                  vec3 p = cameraPosition + rayDir * t;
-                  float hAbove = max(0.0, p.y - 0.04 * uExag);
-                  float strat = density(p);
-                  vec2 nUv = p.xz * 0.24 - windDrift + vec2(p.y * 0.34, -p.y * 0.26);
-                  float wisp = 0.68 + 0.50 * fbm2(nUv);
-                  float sigma = extBase * strat * wisp;
-                  float stepT = exp(-sigma * stepLen);
-                  float altLit = clamp(0.84 + 0.26 * (hAbove / max(yTop, 0.1)), 0.80, 1.12);
-                  vec3 stepCol = mix(nightInscatter, baseInscatter * altLit, uDaylight);
-                  accumLight += trans * (1.0 - stepT) * stepCol;
-                  trans *= stepT;
-                }
-                float fadeIn = smoothstep(0.015, 0.15, uSmokeHaze);
-                float blendTrans = mix(1.0, max(trans, 0.10), fadeIn);
-                gl_FragColor.rgb = gl_FragColor.rgb * blendTrans + accumLight * fadeIn;
-              }
-            }
+            gl_FragColor.rgb=integrateSmoke(gl_FragColor.rgb,vObjPos,sDir);
             gl_FragColor.rgb=valley(gl_FragColor.rgb,vObjPos);
             gl_FragColor.rgb=traverseDeck(gl_FragColor.rgb,rayVec,sDir,uDaylight,uTwilight);
           }
@@ -1143,7 +1117,7 @@ export class GlacierScene {
 
   _buildSurroundingRockies(ringU16) {
     // 35 km x 35 km real Copernicus GLO-30 Rocky Mountain horizon (320x320, border-snapped to dem_448, + 16-azimuth SVF AO)!
-    // Identical linear-space lighting, aspect snowline, cloud shadows, Rayleigh aerial perspective & 8-step volumetric smoke!
+    // Identical linear-space lighting, aspect snowline, cloud shadows, Rayleigh aerial perspective & 12-step volumetric smoke!
     this.ringMesh = null;
     this.ringGeo = null;
     if (!ringU16 || !this.meta.ring) return;
@@ -1202,7 +1176,7 @@ export class GlacierScene {
 
     this.ringUniforms = {
       ...this.volume,
-      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
+      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:.5}, uTau:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uRingAoTex: { value: this.ringAoTex },
       uSunDir: { value: this._sunDir.clone() },
@@ -1282,13 +1256,7 @@ export class GlacierScene {
             float border=1.-smoothstep(5.15,5.5,max(abs(p.x),abs(p.y)));
             return texture2D(uLocalDem,clamp(.5+p/11.,0.,1.)).r*uLocalRange*border;
           }
-          float density(vec3 p){
-            float height=p.y/uExag;
-            float agl=max(0.,height-groundLevel(p.xz));
-            if(uProfile>1.5)return .52;
-            if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
-            return exp(-agl/.75-height*.30);
-          }
+          ${opticalVolume}
           ${deckGLSL}
           ${valleyMist}
         void main() {
@@ -1336,7 +1304,7 @@ export class GlacierScene {
           vec3 ambCol = mix(vec3(0.015, 0.028, 0.065), vec3(0.26, 0.38, 0.54), uDaylight) * aoWeight;
           vec3 col = baseCol * (ambCol + sunTint * ndl * (0.20 + 0.94 * uDaylight) * cloudSh);
 
-          // Exact same Rayleigh aerial perspective + 8-step 3D volumetric ray-marched smoke as terrainMesh!
+          // Exact same Rayleigh aerial perspective + 12-step 3D volumetric ray-marched smoke as terrainMesh!
           vec3 rayVec = vWorldPos - cameraPosition;
           float rayLen = length(rayVec);
           vec3 rayDir = rayVec / max(rayLen, 0.001);
@@ -1346,62 +1314,7 @@ export class GlacierScene {
           rayleighDay = mix(rayleighDay, vec3(0.74, 0.38, 0.16), uTwilight * 0.45);
           col = mix(col, mix(vec3(0.006, 0.012, 0.028), rayleighDay, uDaylight), rayleighT);
 
-          if (uSmokeHaze > 0.015) {
-            float yTop = 2.95 * uExag;
-            float y0 = cameraPosition.y;
-            float y1 = vWorldPos.y;
-            float tEnter = 0.0;
-            float tExit = rayLen;
-            bool hitVol = true;
-            if (y0 > yTop && y1 >= yTop) {
-              hitVol = false;
-            } else if (y0 > yTop && y1 < yTop) {
-              tEnter = rayLen * clamp((y0 - yTop) / max(y0 - y1, 0.001), 0.0, 1.0);
-            } else if (y0 < yTop && y1 > yTop) {
-              tExit = rayLen * clamp((yTop - y0) / max(y1 - y0, 0.001), 0.0, 1.0);
-            }
-            if (hitVol && tExit > tEnter + 0.02) {
-              float segLen = min(tExit - tEnter, 24.0);
-              float stepLen = segLen / 8.0;
-              float H = 1.12 * uExag;
-              float extBase = 0.080 + 0.62 * pow(uSmokeHaze, 0.86);
-              float cosT = dot(rayDir, sDir);
-              float g = 0.62;
-              float hg = (1.0 - g * g) / pow(max(0.22, 1.0 + g * g - 2.0 * g * cosT), 1.5);
-              float sunGlow = clamp((hg - 0.32) * 0.24, 0.0, 0.72);
-              float heavyS = smoothstep(0.48, 0.92, uSmokeHaze);
-
-              vec3 smokePearl = vec3(0.49, 0.51, 0.52);
-              vec3 smokeCream = vec3(0.62, 0.55, 0.44);
-              vec3 smokeAmber = vec3(0.68, 0.37, 0.14);
-              vec3 baseInscatter = mix(smokePearl, smokeCream, clamp(0.22 + 0.52 * sunGlow + 0.42 * uSmokeHaze, 0.0, 1.0));
-              baseInscatter = mix(baseInscatter, smokeAmber, heavyS * 0.78);
-              baseInscatter *= (1.0 - uCloudShadowAmt * 0.18);
-              vec3 nightInscatter = vec3(0.009, 0.011, 0.016);
-
-              float trans = 1.0;
-              vec3 accumLight = vec3(0.0);
-              vec2 windDrift = uDrift*.24;
-              for (int i = 0; i < 8; i++) {
-                float t = tEnter + (float(i) + 0.5) * stepLen;
-                vec3 p = cameraPosition + rayDir * t;
-                float hAbove = max(0.0, p.y - 0.04 * uExag);
-                float strat = density(p);
-                vec2 nUv = p.xz * 0.24 - windDrift + vec2(p.y * 0.34, -p.y * 0.26);
-                float wisp = 0.68 + 0.50 * fbm2(nUv);
-                float sigma = extBase * strat * wisp;
-                float stepT = exp(-sigma * stepLen);
-                float altLit = clamp(0.84 + 0.26 * (hAbove / max(yTop, 0.1)), 0.80, 1.12);
-                vec3 stepCol = mix(nightInscatter, baseInscatter * altLit, uDaylight);
-                accumLight += trans * (1.0 - stepT) * stepCol;
-                trans *= stepT;
-              }
-              float fadeIn = smoothstep(0.015, 0.15, uSmokeHaze);
-              float blendTrans = mix(1.0, max(trans, 0.08), fadeIn);
-              col = col * blendTrans + accumLight * fadeIn;
-            }
-          }
-
+          col=integrateSmoke(col,vWorldPos,sDir);
           vec3 fogged=valley(col,vWorldPos);
           gl_FragColor=vec4(traverseDeck(fogged,rayVec,sDir,uDaylight,uTwilight),outerFade*uRingAlpha);
           #include <tonemapping_fragment>
@@ -2249,6 +2162,9 @@ export class GlacierScene {
     // Feed live 3D volumetric smoke, sun vector, twilight, cloud shadows & daylight into terrain + 35 km Rockies!
     const shAmt = this.state.showClouds ? Math.max(this.state.cloudLow, this.state.cloudMid) : 0.0;
     const activeSmoke = smoke;
+    const tau=this.state.showSmoke && this.omit!=="smoke" ? this.opticalDepth : 0;
+    this.terrainUniforms.uTau.value=tau;
+    if(this.ringUniforms)this.ringUniforms.uTau.value=tau;
     this.terrainUniforms.uSmokeHaze.value = activeSmoke;
     this.terrainUniforms.uDaylight.value = dayFactor;
     this.terrainUniforms.uTwilight.value = twilight;

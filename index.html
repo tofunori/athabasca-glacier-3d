@@ -50,7 +50,7 @@
           <div class="brand-mark" aria-hidden="true"></div>
           <div>
             <h1 class="brand-title">Athabasca 3D</h1>
-            <p class="brand-sub">Observatoire glaciaire · Alberta</p>
+            <button type="button" id="airSwitch" class="brand-sub" title="Changer le rendu de la fumée" aria-label="Utiliser la webcam pour le rendu de la fumée" aria-pressed="true">Fumée · Webcam ⇄</button>
           </div>
           <button id="btnInfo" class="icon-btn" title="Données, physique et provenance" aria-label="Données et physique">i</button>
         </div>
@@ -78,7 +78,7 @@
               <span class="ep-dot hot"></span>
               <span class="ep-item-body">
                 <strong>11–18 juin 2023 <em class="tag-pill">PM2,5 375 + Blizzard</em></strong>
-                <small>Panache extrême 12 juin → lessivage neigeux 15 → tempête 18 juin</small>
+                <small>Pic modélisé le 12 juin → lessivage neigeux 15 → tempête 18 juin</small>
               </span>
             </button>
             <button class="ep-item" data-episode="2023-08-26_0902" role="option" aria-selected="false">
@@ -171,7 +171,16 @@
         <span id="reliefSource">Relief · GLO-30</span>
         <span>Brume et plafond nuageux estimés</span>
       </div>
-      <label class="quality">Panache <select id="profile"><option value="0">Vallée</option><option value="1">En altitude</option><option value="2">Diffus</option></select></label>
+      <section id="airPanel" class="drawer-section" aria-label="Visibilité atmosphérique">
+        <div class="section-label">Fumée et visibilité</div>
+        <label class="quality">Rendu <select id="airMode"><option value="photo">Avec webcam</option><option value="model">Modèle seul</option></select></label>
+        <div id="airStatus"></div>
+        <div id="airMetrics"></div>
+        <label class="quality">Profil simulé <select id="profile"><option value="auto">Automatique</option><option value="low">Vallée</option><option value="high">En altitude</option><option value="diffuse">Diffus</option></select></label>
+        <div id="airProfile"></div>
+        <small>Le rendu ajuste le voile visible. Les PM₂,₅, le ΔAOD et les dépôts affichés restent ceux de l’archive.</small>
+        <div class="airLinks"><a href="./visibilite.csv" download>CSV</a><a target="_blank" rel="noopener" href="./visibilite.html">Courbes et photos ↗</a><a target="_blank" rel="noopener" href="https://github.com/tofunori/athabasca-glacier-3d/blob/main/docs/visibilite.md">Méthode ↗</a></div>
+      </section>
       <label class="quality">Qualité du rendu <select id="quality"><option value="economy">Économie</option><option value="balanced" selected>Équilibrée</option><option value="high">Haute</option></select></label>
       <div class="drawer-section">
         <div class="section-label">Couche de surface</div>

@@ -90,7 +90,7 @@ export function stockAt(ep,t) {
   });
 }
 export function guided(seconds){
-  const points=[[0,23],[10,24],[17,30],[23,31],[31,37],[36,40],[41,57],[46,61],[50,62]];
+  const points=[[0,11],[5,11.5],[5.001,23],[10,24],[17,30],[23,31],[31,37],[36,40],[41,57],[46,61],[50,62]];
   const x=clamp(seconds,0,50);
   const i=points.findIndex(p=>p[0]>=x);
   if(!i)return 23;
@@ -98,7 +98,7 @@ export function guided(seconds){
   return b+(x-a)*(d-b)/(c-a);
 }
 export function chapter(t) {
-  return t<10?"01   Le panache rejoint la vallée":t<23?"02   Les précipitations déposent des particules":
+  return t<=5?"01   Athabasca · Rocheuses canadiennes":t<10?"01   Le panache rejoint la vallée":t<23?"02   Les précipitations déposent des particules":
     t<36?"03   Les nuages bas masquent la vallée":"04   La neige fond, le cumul persiste";
 }
 

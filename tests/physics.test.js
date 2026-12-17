@@ -45,5 +45,5 @@ test('soleil · orientation, saison et fuseau',()=>{
 test('récit monotone et génération déterministe',()=>{
   const a=seeded(),b=seeded();
   for(let i=1;i<=1200;i++){assert.equal(a(),b());assert.ok(guided(i/24)>=guided((i-1)/24));}
-  assert.equal(guided(0),23);assert.equal(guided(50),62);
+  assert.equal(guided(0),11);assert.equal(guided(50),62);
 });

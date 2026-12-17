@@ -78,7 +78,7 @@ export class GlacierScene {
       shadows: true,
       spin: false,
       boost: 1,
-      compareClean: false,
+
       hour: 13.0,
       depProgress: 0.0,
       plumeDensity: 0.4,
@@ -741,7 +741,7 @@ export class GlacierScene {
           // Physically realistic aspect- & gully-aware snow accumulation & meltback across the ENTIRE Rockies massif!
           // Fresh snow holds longer in concave couloirs (topoCurv < 0.5) & cool north slopes (warmAspect < 0.5),
           // while melting off sun-exposed south rocky ridges first!
-          float activeSnow = clamp(uRainIntensity * 0.55, 0.0, 0.65) * smoothstep(uRainSnowM - 100.0, uRainSnowM + 100.0, elevM);
+          float activeSnow = uSnowEnabled * clamp(uRainIntensity * 0.55, 0.0, 0.65) * smoothstep(uRainSnowM - 100.0, uRainSnowM + 100.0, elevM);
           float packCover = 1.0 - exp(-max(uSnowPackMm, 0.0) / 2.6);
           float snowDepthNorm = clamp(max(packCover, activeSnow * 0.80), 0.0, 1.0);
 
@@ -870,7 +870,7 @@ export class GlacierScene {
           rVal = mix(rVal, 0.28, isIce);
           rVal = mix(rVal, 0.58, freshSnow * 0.75);
           rVal = mix(rVal, 0.06, isLake);
-          rVal = mix(rVal, 0.85, clamp(uDepCumFrac * 0.32 * isCryo, 0.0, 0.5));
+          rVal = mix(rVal, 0.85, clamp(localDepNorm * 0.32 * isCryo, 0.0, 0.5));
           rVal = mix(rVal, 0.16, wetSurface * 0.75);
           roughnessFactor = rVal;`
         )
@@ -1778,6 +1778,7 @@ export class GlacierScene {
   }
 
   setQuality(level) {
+    this.quality=level;
     const ratio = level==="economy" ? 1 : level==="high" ? 2 : 1.5;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio||1, ratio));
     const size = level==="high" ? 4096 : level==="economy" ? 1024 : 2048;
@@ -2210,7 +2211,7 @@ export class GlacierScene {
       webcam:    { pos: new THREE.Vector3(2.82, webY0 * this.state.exag + .012, -3.45), target: new THREE.Vector3(.85,webY0*this.state.exag+.26,-.25), fov: 49 },
       onglacier: { pos: new THREE.Vector3(1.15, awsY0*this.state.exag+.035,-1.45), target: new THREE.Vector3(-1.35,awsY0*this.state.exag+.53,1.25), fov: 50 },
       field: { pos:new THREE.Vector3(1.15,awsY0*this.state.exag+.0017,-1.45), target:new THREE.Vector3(-.35,awsY0*this.state.exag+.32,.3), fov:61 },
-      flyover:   { pos: new THREE.Vector3(3.6, 2.35, -5.2),  target: new THREE.Vector3(-0.6, 1.05, 0.8),  fov: 44 },
+      flyover:   { pos: new THREE.Vector3(3.55, 2.60, -5.40),  target: new THREE.Vector3(-0.6, .31, 0.8),  fov: 44 },
       plateau:   { pos: new THREE.Vector3(-8.2, 7.6, 8.8),   target: new THREE.Vector3(-0.6, 1.05, 0.2),  fov: 38 },
       top:       { pos: new THREE.Vector3(0.05, 17.5, -0.8), target: new THREE.Vector3(0.0, 0.4, 0.0),    fov: 38 },
     };
@@ -2631,7 +2632,7 @@ export class GlacierScene {
       this.virgaUniforms,this.rainUniforms,this.snowUniforms]) {
       if(!u)continue;
       u.uTime.value=this.clock*1.33;
-      if(u.uMist)u.uMist.value=this.state.showClouds ? clamp(((this.state.humidity??65)-83)/17)*this.state.cloudLow*(.12+.52*clamp(this.state.precipMmH/.8)) : 0;
+      if(u.uMist)u.uMist.value=this.state.showClouds&&!analytical ? clamp(((this.state.humidity??65)-83)/17)*this.state.cloudLow*(.12+.52*clamp(this.state.precipMmH/.8)) : 0;
       if(u.uProfile)u.uProfile.value=this.profile;
     }
     this._paint();

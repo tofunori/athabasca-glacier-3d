@@ -30,14 +30,15 @@ with sync_playwright() as p:
         '--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader'])
     page=browser.new_page(viewport={'width':args.width,'height':args.width*9//16},device_scale_factor=1)
     page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
-    page.on('pageerror',lambda e: errors.append(str(e)))
+    page.on('pageerror',lambda e: (print(str(e),flush=True),errors.append(str(e))))
     def log(msg):
         if msg.type=='error' and 'Failed to load resource' not in msg.text:
             print(msg.text[:1500],flush=True)
             errors.append(msg.text)
     page.on('console',log)
+    page.set_default_timeout(120000)
     page.goto(base+'?studio')
-    page.wait_for_function('window.seekStory || document.querySelector("#loaderSub").textContent.startsWith("Erreur")',timeout=60000)
+    page.wait_for_function('typeof window.seekStory === "function" || document.querySelector("#loaderSub").textContent.startsWith("Erreur")',timeout=120000)
     assert page.evaluate('!!window.seekStory'),page.locator('#loaderSub').inner_text()
     def frame(t,path):
         page.evaluate('(s)=>window.seekStory(s)',t)

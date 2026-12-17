@@ -305,7 +305,8 @@ async function boot() {
       return { el, lm };
     });
 
-    let currentEpId="2023-06-11_18",currentT=13,playing=false;
+    let currentEpId="2021-08-12_19",currentT=14,playing=false;
+    let needsRender=true;
     let storyTime=null,storyStart=null,requestId=0;
     const strip=$("splitView"),photo=$("splitPhoto"),effect=$("effect");
     const tools=$("tools"),nav=document.querySelector(".hud-top-right");
@@ -602,7 +603,14 @@ async function boot() {
 
     // Presentation Mode (H)
     function setPresentationMode(on) {
-      if(!on){storyStart=null;storyTime=null;glacier.controls.enabled=glacier.view!=="top";}else compare(false);
+      if(!on){
+        if(storyTime!==null){
+          $("storyData").hidden=true;
+          glacier.setSplit(null);
+          document.body.classList.remove("story-end");
+          glacier.flyTo(glacier.view,true);
+        }
+        storyStart=null;storyTime=null;glacier.controls.enabled=glacier.view!=="top";}else compare(false);
       presentMode = on;
       document.body.classList.toggle("present-mode", on);
       presentBar.classList.toggle("hidden", !on);
@@ -729,6 +737,7 @@ async function boot() {
     }
 
     function syncTimeUI() {
+      needsRender=true;
       const ep = meta.episodes[currentEpId];
       const base = sampleSequenceAtStep(ep, currentT);
       const s = { ...base };
@@ -794,8 +803,8 @@ async function boot() {
       clockDate.textContent = s.dayLabel;
       clockTime.textContent = formatHour(s.hour);
       clockPhase.textContent = describePhase(currentEpId, s, labActive);
-      presentClock.textContent=s.dayLabel+" · "+formatHour(s.hour)+" "+(ep.offset===-7?"MST":"MDT");
-      presentMeta.textContent=storyTime!==null?chapter(storyTime)+" · "+fmtFr(s.depCum,1)+" mg/m²":sourceType(ep)+" · "+fmtFr(s.ta,1)+" °C";
+      presentClock.textContent=s.dayLabel+" "+s.date.slice(0,4)+" · "+formatHour(s.hour)+" "+(ep.offset===-7?"MST":"MDT");
+      presentMeta.textContent=storyTime!==null?chapter(storyTime):sourceType(ep)+" · "+fmtFr(s.ta,1)+" °C";
       if(!strip.hidden)refreshSplit();
       timeSlider.setAttribute("aria-valuetext",presentClock.textContent);
 
@@ -1001,11 +1010,33 @@ async function boot() {
     function renderStory(seconds){
       storyTime=clamp(seconds,0,50);
       currentT=guided(storyTime);
+      const ep=meta.episodes[currentEpId],s=sampleSequenceAtStep(ep,currentT);
+      const panel=$("storyData");
+      panel.hidden=false;
+      const end=storyTime>=46;
+      document.body.classList.toggle("story-end",end);
+      glacier.setSplit(end?"snow":null,.5);
+      if(storyTime<=5)panel.textContent="SIMULATION   /   17–19 AOÛT 2023";
+      else if(storyTime<23){
+        if(!panel.querySelector("svg")){
+          panel.innerHTML="<b>Du panache aux précipitations</b>";
+          for(const [k,unit] of [["pm25","PM₂,₅ · µg/m³"],["depRate","Dépôt · mg/m²/h"],["precip","Pluie et neige · mm/h"]]){
+            const v=ep.hours.slice(23,32).map(h=>h[k]),peak=Math.max(...v);
+            const path=v.map((a,i)=>(i?"L":"M")+i*15+" "+(24-21*a/peak)).join(" ");
+            panel.insertAdjacentHTML("beforeend",`<div>${unit}<strong id="story-${k}"></strong></div><svg viewBox="0 0 121 26" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="#85d5f8" stroke-width="1.3"/><path stroke="#ffcc79"/></svg>`);
+          }
+        }
+        for(const k of ["pm25","depRate","precip"])$("story-"+k).textContent=fmtFr(s[k],2);
+        panel.querySelectorAll("path:last-child").forEach(p=>p.setAttribute("d","M"+(s.t-23)*15+" 0v26"));
+      }else if(storyTime<36){
+        panel.textContent="PM₂,₅  "+fmtFr(s.pm25,1)+" µg/m³   ·   Nuages bas  "+Math.round(s.clLow*100)+" %";
+      }else if(storyTime<41)panel.textContent="Transition vers le 19 août · neige récente";
+      else panel.textContent=(end?"Sans neige récente  |  Scène complète    ·    ":"")+"Neige  "+fmtFr(s.snowPackMm,1)+" mm éq.   ·   Cumul  "+fmtFr(s.depCum,2)+" mg/m²";
       const view=seconds<10?"flyover":seconds<23?"onglacier":seconds<36?"webcam":"flyover";
       if(glacier.view!==view)glacier.flyTo(view,true);
       const p=glacier.presets[view],begin=seconds<10?0:seconds<23?10:seconds<36?23:36;
       glacier.camera.position.copy(p.pos);
-      if(view==="flyover")glacier.camera.position.lerp(p.target,.017*(seconds-begin));
+      if(view==="flyover")glacier.camera.position.lerp(p.target,.009*(seconds-begin));
       glacier.camera.fov=p.fov-(seconds-begin)*.24;
       glacier.camera.updateProjectionMatrix();
       glacier.controls.target.copy(p.target);glacier.controls.enabled=false;
@@ -1124,12 +1155,27 @@ async function boot() {
     }
     loader.classList.add("done");
 
-    let lastNow = performance.now();
+    let lastNow=performance.now(),dirty=true;
+    const wake=()=>{dirty=true};
+    glacier.controls.addEventListener("change",wake);
+    for(const evt of ["click","change","input","resize","keydown","pointerup"])
+      window.addEventListener(evt,wake,true);
+    document.addEventListener("visibilitychange",()=>{lastNow=performance.now();wake()});
+    canvas.addEventListener("webglcontextlost",e=>{
+      e.preventDefault();setPlaying(false);setPresentationMode(false);
+      loaderSub.textContent="Interruption graphique · reconnexion en cours";
+      loader.classList.remove("done");
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{
+      loader.classList.add("done");glacier.resize();syncTimeUI();wake();
+    });
     function animate(now) {
       requestAnimationFrame(animate);
       const elapsed=document.hidden?0:Math.max(0,(now-lastNow)/1000),dt=Math.min(elapsed,.1);
       lastNow=now;
-      if(document.hidden)return;
+      if(document.hidden||glacier.renderer.getContext().isContextLost())return;
+      if(!playing&&!glacier._camAnim&&!glacier.state.spin&&storyStart===null&&!dirty&&!needsRender&&recorder?.state!=="recording")return;
+      dirty=false;needsRender=false;
       if(storyStart!==null){
         renderStory(Math.min(50,(now-storyStart)/1000));
         if(storyTime>=50)storyStart=null;

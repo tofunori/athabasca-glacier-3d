@@ -480,3 +480,11 @@ select{background:#162839;color:#e2f6ff;border:1px solid #415669;padding:6px;bor
  .webcam-card{bottom:126px;width:190px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+#storyData{position:fixed;top:4%;left:4%;background:#071726d9;border-left:2px solid #8adff4;color:#e9f6ff;max-width:93vw;font-size:clamp(11px,1vw,30px);letter-spacing:.025em;padding:.7em 1em;z-index:22;pointer-events:none;font-variant-numeric:tabular-nums}
+#storyData div{display:flex;justify-content:space-between;gap:1.7em;margin-top:.45em}
+#storyData strong{color:#ffd08a}
+#storyData svg{width:100%;height:clamp(16px,3.5vh,80px);display:block}
+.story-end::after{content:"";position:fixed;left:50%;inset-block:0;border-left:2px solid white;pointer-events:none;z-index:20}
+.present-bar{font-size:clamp(11px,1vw,34px);border-radius:12px;left:4%;bottom:4%;max-width:92vw}
+@media(max-height:420px){#storyData{font-size:10px;top:5px;padding:4px 8px}#storyData svg{height:12px}.present-bar{gap:4px;font-size:10px;bottom:5px;padding:4px 8px}.present-exit{font-size:10px}.hud-top-left .brand-sub,.hud-top-left .brand-card{display:none}.dock-top{flex-wrap:nowrap}.clock-date,.clock-phase,.speed-btn{display:none}.dock-right-actions{width:auto}.dock-right-actions button{padding:4px;flex:auto}.splitBox{top:90px}}

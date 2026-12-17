@@ -8,6 +8,8 @@ from playwright.sync_api import sync_playwright
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--film',action='store_true')
+parser.add_argument('--clean',action='store_true',help='film sans texte')
+parser.add_argument('--benchmark',action='store_true',help='5 plans, 3 répétitions synchronisées')
 parser.add_argument('--width',type=int,choices=[384,640,960,1280,1920,3840],default=640)
 parser.add_argument('--fps',type=int,choices=[12,24,30],default=24)
 parser.add_argument('--browser')
@@ -44,7 +46,19 @@ with sync_playwright() as p:
         page.evaluate('(s)=>window.seekStory(s)',t)
         page.screenshot(path=path,animations='disabled',timeout=120000)
         assert not errors,errors
-    if not args.film:
+    if args.benchmark:
+        import statistics
+        results={}
+        for level in ('economy','balanced','high'):
+            page.evaluate(
+                "(level)=>{const q=document.getElementById('quality');q.value=level;q.onchange()}",level)
+            run=lambda t:page.evaluate('(t)=>window.benchmarkFrame(t)',t)
+            times=[1,15,28,43,48]
+            for t in times:run(t)
+            samples=[run(t) for _ in range(3) for t in times]
+            results[level]=dict(samples=samples,p95_ms=statistics.quantiles([x['completeMs'] for x in samples],n=100,method='inclusive')[94])
+        (out/'profil.json').write_text(json.dumps(results,indent=2))
+    elif not args.film:
         page.set_viewport_size({'width':390,'height':844})
         page.evaluate('window.drawFrame()')
         page.screenshot(path=out/'mobile.png',animations='disabled')
@@ -78,6 +92,10 @@ with sync_playwright() as p:
             frame(t,out/f'plan-{t}.png')
     else:
         page.add_style_tag(content='#btnExitPresent{display:none!important}')
+        if args.clean:
+            page.add_style_tag(content='#storyData,#presentBar{display:none!important}')
+            out=out/'sans-texte'
+            out.mkdir(exist_ok=True)
         for i in range(args.fps*50):
             filename=out/f'f{i:05d}.png'
             if filename.is_file() and filename.read_bytes().endswith(b'IEND\xaeB\x60\x82'):

@@ -100,6 +100,11 @@ async function fetchLiveAthabascaEpisode() {
   const data = await res.json();
   const h = data.hourly;
   const times = h.time;
+  const fields=["temperature_2m","relative_humidity_2m","wind_speed_10m","wind_direction_10m",
+    "shortwave_radiation","cloud_cover","cloud_cover_low","cloud_cover_mid","cloud_cover_high",
+    "weather_code","precipitation","snowfall"];
+  if(!times?.length || fields.some(k=>h[k]?.length!==times.length||h[k].some(x=>!Number.isFinite(x))))
+    throw Error("Prévision horaire incomplète");
   const dates = [...new Set(times.map((t) => t.slice(0, 10)))];
   const dayLabels = dates.map((ds) => `${Number(ds.slice(8, 10))} ${MONTH_FR[Number(ds.slice(5, 7))] || ds.slice(5, 7)}`);
 
@@ -647,6 +652,7 @@ async function boot() {
       epTriggerDot.className = `ep-dot ${ui.dot}`;
       epTriggerTitle.textContent = ui.title;
       epTriggerSub.textContent=sourceType(ep);
+      kpiSmoke.closest("div").querySelector(".kpi-label").textContent=ep.isLive?"Couverture":isDemo(ep)?"Indice de fumée":"PM₂,₅ · ΔAOD";
       if(ep.isLive&&["depRate","pm25"].includes(chartMetric))chartMetric="precip";
       for(const b of document.querySelectorAll(".ctab")){
         b.disabled=ep.isLive&&["depRate","pm25"].includes(b.dataset.metric);
@@ -964,7 +970,12 @@ async function boot() {
       const note=$("splitNote");
       if(kind!=="photo"){
         photo.hidden=true;photo.removeAttribute("src");
-        note.textContent="Gauche · effet retiré  /  Droite · réglages actuels · "+sourceType(ep);
+        const visual=sampleSequenceAtStep(ep,currentT);
+        const absent=kind==="deposit"?visual.depCum===0:
+          kind==="smoke"?(!glacier.state.showSmoke||(labActive?lab.smoke:visual.plume)===0):
+          !labActive&&visual.snowPackMm===0&&visual.precip===0;
+        note.textContent=absent?"Effet absent à cette heure · déplacer le curseur temporel":
+          "Gauche · effet retiré  /  Droite · réglages actuels · "+sourceType(ep);
         return;
       }
       const url=row.cam?buildSkapingUrl(row.cam,"large"):"";
@@ -1152,6 +1163,15 @@ async function boot() {
     if(studio){
       window.seekStory=seconds=>{if(storyTime===null)startStory();renderStory(seconds);glacier.update(0)};
       window.drawFrame=()=>glacier.update(0);
+      window.benchmarkFrame=(t)=>{
+        const gl=glacier.renderer.getContext();
+        const start=performance.now();
+        window.seekStory(t);
+        const submitted=performance.now();
+        gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+        return {t,submitMs:submitted-start,completeMs:performance.now()-start,
+          geometry:glacier.renderer.info.memory.geometries,textures:glacier.renderer.info.memory.textures};
+      };
     }
     loader.classList.add("done");
 

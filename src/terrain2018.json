@@ -1,0 +1,79 @@
+{
+  "source": "https://www.hydroshare.org/resource/5ef34291cdcd44a4ac2dcdddbaa0e310/",
+  "credit": "C. Aubry-Wake (2021), HydroShare, CC BY",
+  "sha256": {
+    "iceAWS_Atha_albedo_daily_20152020_filled_clean.csv": "3fcf5b49ead727a61d01bddceca8fe2c3e2ef1de626614f1b41e861b33ad98af",
+    "iceAWS_Atha_TRHUSWinLWin_20152020_1hr_filled_clean.csv": "b37411034394e40cfaac81e9fdb493ce5a036276ea60ea33507d8b43c45552c8"
+  },
+  "days": [
+    {
+      "date": "2018-08-21",
+      "alpha": 0.238995
+    },
+    {
+      "date": "2018-08-22",
+      "alpha": 0.21357
+    },
+    {
+      "date": "2018-08-23",
+      "alpha": 0.178956
+    },
+    {
+      "date": "2018-08-24",
+      "alpha": 0.234828
+    },
+    {
+      "date": "2018-08-25",
+      "alpha": 0.201889
+    },
+    {
+      "date": "2018-08-26",
+      "alpha": 0.21774
+    },
+    {
+      "date": "2018-08-27",
+      "alpha": 0.264057
+    },
+    {
+      "date": "2018-08-28",
+      "alpha": 0.227461
+    }
+  ],
+  "metrics": {
+    "ta": {
+      "n": 192,
+      "mae": 0.02538,
+      "bias": -0.00067,
+      "max_abs": 0.0495,
+      "outside_rounding": 0
+    },
+    "rh": {
+      "n": 192,
+      "mae": 0.02384,
+      "bias": 0.00025,
+      "max_abs": 0.05,
+      "outside_rounding": 0
+    },
+    "u": {
+      "n": 192,
+      "mae": 0.02447,
+      "bias": 0.0019,
+      "max_abs": 0.05,
+      "outside_rounding": 0
+    },
+    "sw": {
+      "n": 192,
+      "mae": 0.15786,
+      "bias": -0.01414,
+      "max_abs": 0.4975,
+      "outside_rounding": 0
+    },
+    "lw": {
+      "n": 192,
+      "mae": 0.24602,
+      "bias": -0.01292,
+      "max_abs": 0.5,
+      "outside_rounding": 0
+    }
+  }
+}

@@ -488,3 +488,25 @@ select{background:#162839;color:#e2f6ff;border:1px solid #415669;padding:6px;bor
 .story-end::after{content:"";position:fixed;left:50%;inset-block:0;border-left:2px solid white;pointer-events:none;z-index:20}
 .present-bar{font-size:clamp(11px,1vw,34px);border-radius:12px;left:4%;bottom:4%;max-width:92vw}
 @media(max-height:420px){#storyData{font-size:10px;top:5px;padding:4px 8px}#storyData svg{height:12px}.present-bar{gap:4px;font-size:10px;bottom:5px;padding:4px 8px}.present-exit{font-size:10px}.hud-top-left .brand-sub,.hud-top-left .brand-card{display:none}.dock-top{flex-wrap:nowrap}.clock-date,.clock-phase,.speed-btn{display:none}.dock-right-actions{width:auto}.dock-right-actions button{padding:4px;flex:auto}.splitBox{top:90px}}
+
+.tabsScience{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.tabsScience button[aria-pressed=true]{background:#155369;border-color:#69cbdb}
+#analysis summary{color:#94deef;cursor:pointer;margin:14px 0}
+.optInputs,.optResults{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+.optInputs label,.optResults span{display:grid;align-content:space-between;font-size:11.5px;color:#bfd3e1;gap:5px}
+.optResults b{font-size:17px;color:#effaff;font-variant-numeric:tabular-nums}
+.optResults{background:#142e40;border-radius:10px;padding:14px}
+.optResults span:last-child b{color:#ffbf6b}
+#analysis .bandsTable tr{color:inherit}
+@media(max-width:620px){.optInputs,.optResults{grid-template-columns:1fr 1fr}.optResults b{font-size:15px}}
+
+.fieldView{display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:center}
+.fieldPhoto{background-size:400% 200%;aspect-ratio:4/3;border-radius:8px}
+.fieldStats{font-size:12px;color:#cce3ec}
+.fieldStats b{display:block;color:#99efff;font-size:32px;letter-spacing:-.02em}
+.fieldDays{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;margin-top:16px}
+.fieldDays button{height:116px;display:flex;flex-direction:column;justify-content:flex-end;gap:5px;font-size:11px;color:#cfe5f0;border:0;background:transparent;cursor:pointer;align-items:center}
+.fieldDays span{display:block;background:#254964;border-radius:5px 5px 0 0;width:100%;padding-top:5px}
+.fieldDays [aria-pressed=true] span{background:#98e2e8;color:#0d2431;font-weight:700}
+.credit a{color:#9eecf6}
+@media(max-width:510px){.fieldView{grid-template-columns:1fr}.fieldStats b{display:inline;font-size:18px;margin:0 8px}.fieldDays{gap:2px}.fieldDays button{font-size:9px}}

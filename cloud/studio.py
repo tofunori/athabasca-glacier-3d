@@ -67,7 +67,19 @@ with sync_playwright() as p:
         page.evaluate('document.querySelector("#btnAnalysis").click()')
         assert page.locator('#analysis tbody tr').count()==7
         page.screenshot(path=out/'analyse.png')
-        page.evaluate('document.querySelector("#done").click()')
+        page.locator('[data-report="optics"]').click()
+        page.locator('#bc').select_option(label="0")
+        assert "0,00 W/m²" in page.locator('.optResults').inner_text()
+        page.locator('#bc').select_option(label="100")
+        assert "5,64 W/m²" in page.locator('.optResults').inner_text()
+        page.screenshot(path=out/'optique.png')
+        page.locator('[data-report="field"]').click()
+        assert page.locator('.fieldDays button').count()==8
+        page.locator('.fieldDays button').nth(2).click()
+        page.evaluate("async()=>{const im=new Image();im.src='./terrain2018.webp';await im.decode();if(im.width!==1792)throw Error('photos')}")
+        page.screenshot(path=out/'moraine.png')
+        page.locator('#go2018').click()
+        page.wait_for_function("document.querySelector('#timeSlider').valueAsNumber===61")
         page.set_viewport_size({'width':args.width,'height':args.width*9//16})
         page.evaluate("""() => {
           const click = s => document.querySelector(s).click()

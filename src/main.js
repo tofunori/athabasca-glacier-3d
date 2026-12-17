@@ -440,7 +440,7 @@ async function boot() {
       if (!ep.hasWebcam) {
         webcamStamp.textContent = row.dayLabel;
         webcamImg.removeAttribute("src");
-        webcamOverlay.textContent = "Archives Skaping disponibles dès juin 2019 (août 2018 antérieur).";
+        webcamOverlay.textContent = "En 2018, voir Analyse → Terrain pour les photos de la moraine.";
         webcamOverlay.classList.remove("hidden");
         webcamLink.href = "https://www.skaping.com/columbiaicefield";
         currentCamLargeUrl = "";
@@ -1015,7 +1015,8 @@ async function boot() {
     $("endCompare").onclick=()=>compare(false);
     $("btnAnalysis").onclick=()=>{
       setPlaying(false);
-      analyze($("analysis"),meta.episodes[currentEpId],currentT,i=>{currentT=i;syncTimeUI()});
+      analyze($("analysis"),meta.episodes[currentEpId],currentT,i=>{currentT=i;syncTimeUI()},
+        i=>activateEpisode("2018-08-21_28",i));
     };
     $("profile").onchange=e=>glacier.profile=+e.target.value;
     function renderStory(seconds){

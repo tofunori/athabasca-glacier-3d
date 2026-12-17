@@ -6,8 +6,23 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 s=bpy.context.scene
 s.render.engine="CYCLES"
 s.cycles.device="CPU"
+if os.getenv("GPU","0")=="1":
+    prefs=bpy.context.preferences.addons["cycles"].preferences
+    for backend in ("OPTIX","CUDA","HIP"):
+        try:
+            prefs.compute_device_type=backend
+            prefs.refresh_devices()
+            found=[device for device in prefs.devices if device.type==backend]
+            if not found: continue
+            for device in prefs.devices: device.use=(device.type==backend)
+            s.cycles.device="GPU"
+            print("Cycles",backend,[device.name for device in found])
+            break
+        except (TypeError,RuntimeError):
+            continue
+print("Calcul",s.cycles.device)
 s.cycles.samples=int(os.getenv("SAMPLES","5"))
-s.cycles.use_denoising=False
+s.cycles.use_denoising=True
 s.cycles.max_bounces=2
 s.cycles.diffuse_bounces=1
 s.cycles.seed=37
@@ -46,7 +61,50 @@ tex.image=bpy.data.images.load(str(root/"s2_rgb_1536.jpg"))
 tex.image.pack()
 tex.location=(-620,160)
 nt.links.new(tex.outputs["Color"],bs.inputs["Base Color"])
-bs.inputs["Roughness"].default_value=.86
+# The mask encodes normalised NDSI in green. Do not interpret the blue
+# channel or the photographic RGB texture as a measured broadband albedo.
+def shader(kind,label,x,y):
+    node=nt.nodes.new(kind)
+    node.label=label
+    node.location=x,y
+    return node
+mask=shader('ShaderNodeTexImage','Masque Sentinel-2',-1100,-180)
+mask.image=bpy.data.images.load(str(root/'s2_mask_768.png'))
+mask.image.colorspace_settings.name='Non-Color'
+mask.image.pack()
+sep=shader('ShaderNodeSeparateColor','Canaux',-760,-180)
+nt.links.new(mask.outputs['Color'],sep.inputs[0])
+def map_value(label,src,values,x,y):
+    node=shader('ShaderNodeMapRange',label,x,y)
+    for i,value in enumerate(values,start=1): node.inputs[i].default_value=value
+    node.clamp=True
+    nt.links.new(src,node.inputs[0])
+    return node.outputs[0]
+cryo=map_value("Neige et glace",sep.outputs[1],(.65,.73,0.,1.),-520,-260)
+bright=map_value("Neige claire",sep.outputs[0],(.38,.58,0.,1.),-520,-600)
+def combine(op,a,b,label,x,y):
+    node=shader("ShaderNodeMath",label,x,y)
+    node.operation=op
+    for j,slot in enumerate([a,b]):
+        if isinstance(slot,float):node.inputs[j].default_value=slot
+        else: nt.links.new(slot,node.inputs[j])
+    return node.outputs[0]
+ice=combine("MULTIPLY",cryo,combine("SUBTRACT",1.,bright,"Glace sombre",-240,-640),"Glace exposée",0,-440)
+rough=map_value("Rugosité",ice,(0.,1.,.82,.29),225,-330)
+nt.links.new(rough,bs.inputs['Roughness'])
+coords=shader('ShaderNodeTexCoord','Coordonnées en km',-1080,-1000)
+grain=shader('ShaderNodeTexNoise','Grain synthétique',-810,-1000)
+nt.links.new(coords.outputs['Object'],grain.inputs['Vector'])
+grain.inputs['Scale'].default_value=126.
+grain.inputs['Detail'].default_value=4.
+grain.inputs['Roughness'].default_value=.68
+bump=shader('ShaderNodeBump','Microrelief illustratif',250,-760)
+bump.inputs['Distance'].default_value=.00046
+bump.inputs['Strength'].default_value=.33
+nt.links.new(grain.outputs['Fac'],bump.inputs['Height'])
+nt.links.new(bump.outputs['Normal'],bs.inputs['Normal'])
+bs.location=(550,200)
+nt.nodes.get("Material Output").location=(900,200)
 terrain.data.materials.append(mat)
 s.world=bpy.data.worlds.new("Lumière diffuse")
 s.world.use_nodes=True
@@ -58,8 +116,8 @@ sun.energy=3.7
 sun.angle=math.radians(1.2)
 obj=bpy.data.objects.new("Soleil",sun)
 s.collection.objects.link(obj)
-# Éclairage de contrôle sud-est, hauteur 41 degrés. Aucun flux simulé n'est déduit du rendu.
-a,h=map(math.radians,(139,41))
+# Position à 14 h MDT le 12 août 2021 calculée avec src/physics.js. Intensité illustrative.
+a,h=map(math.radians,(182.2424156607106,52.97414176621273))
 d=Vector((math.cos(h)*math.sin(a),math.cos(h)*math.cos(a),math.sin(h)))
 obj.rotation_euler=(-d).to_track_quat("-Z","Y").to_euler()
 cam=bpy.data.cameras.new("Survol oblique")
@@ -90,6 +148,7 @@ for name,pos,look,vfov in [
     if os.environ.get("VUE")==name:
         s.camera=c
 s["source"]=json.loads((root/"sources.json").read_text())["revision"]
+s["solar_mdt"]="2021-08-12T14:00:00-06:00"
 s["reference"]="Z 1x | 1 unité = 1 km | altitude relative à 1867 m | texture 2024-09-05 | éclairage illustratif"
 s.render.filepath=str(root/"Athabasca-reference.png")
 bpy.context.preferences.filepaths.save_version=0

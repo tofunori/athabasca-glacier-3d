@@ -65,7 +65,9 @@ with sync_playwright() as p:
         page.screenshot(path=out/'mobile.png',animations='disabled')
         assert page.evaluate('document.querySelector("#story").getBoundingClientRect().right<=innerWidth')
         page.evaluate('document.querySelector("#btnAnalysis").click()')
-        assert page.locator('#analysis tbody tr').count()==7
+        assert page.locator('#hours section > table > tbody > tr').count()==7
+        assert page.locator('#hours section details tbody tr').count()==7
+        assert page.locator('.bandsTable tbody tr').count()==12
         page.screenshot(path=out/'analyse.png')
         page.locator('[data-report="optics"]').click()
         page.locator('#bc').select_option(label="0")

@@ -1,0 +1,112 @@
+{
+  "files": {
+    "dem_448.bin": {
+      "sha256": "514a6dacdeb9f543bc58008a33d83c98278ef6af8abf2ba5e8fb88ef56d33fab",
+      "bytes": 401408
+    },
+    "dem_ring_320.bin": {
+      "sha256": "d87e50e1de78718307c348c46d0faa7d6263882f787f659055d7587ec1dbae5f",
+      "bytes": 204800
+    },
+    "meta.json": {
+      "sha256": "9dde7e4e302642a0a07fba6b403eceb71650f15ab41d4dbdbb19b0a9e0351c3c",
+      "bytes": 530277
+    },
+    "ring_ao_320.png": {
+      "sha256": "ca3e2b170c6571c4c9f398941776189c9cbf37880fa3a2051a75d257ae0f69ee",
+      "bytes": 178701
+    },
+    "s2_mask_768.png": {
+      "sha256": "8a151a2c65961757cb724ab9e97a71476dcae4c4c2d30ed2b100b7c236aff2c7",
+      "bytes": 663522
+    },
+    "s2_rgb_1536.jpg": {
+      "sha256": "67e22605dfc823624d51b14a852b74c5278c08a25b13390ce9583240eaae5247",
+      "bytes": 436008
+    },
+    "terrain_ao_512.png": {
+      "sha256": "20cc7ce13619fe0363f79c64597b27846846a61026871ac8cfcb64545a72df2a",
+      "bytes": 345573
+    }
+  },
+  "episodes": {
+    "2023-08-17_24": {
+      "hours": 192,
+      "photos": 144,
+      "modeled_fire": true,
+      "sum_mg_m2": {
+        "depRate": 198.54,
+        "dryRate": 17.34,
+        "wetRate": 181.22
+      },
+      "final_mg_m2": 198.57,
+      "rounding_mg_m2": 0.03,
+      "max_hourly_error": 0.01
+    },
+    "2023-06-11_18": {
+      "hours": 192,
+      "photos": 144,
+      "modeled_fire": true,
+      "sum_mg_m2": {
+        "depRate": 63.84,
+        "dryRate": 20.6,
+        "wetRate": 43.17
+      },
+      "final_mg_m2": 63.8,
+      "rounding_mg_m2": -0.04,
+      "max_hourly_error": 0.01
+    },
+    "2023-08-26_0902": {
+      "hours": 192,
+      "photos": 144,
+      "modeled_fire": true,
+      "sum_mg_m2": {
+        "depRate": 85.5,
+        "dryRate": 6.24,
+        "wetRate": 79.24
+      },
+      "final_mg_m2": 85.45,
+      "rounding_mg_m2": -0.05,
+      "max_hourly_error": 0.01
+    },
+    "2021-08-12_19": {
+      "hours": 192,
+      "photos": 144,
+      "modeled_fire": true,
+      "sum_mg_m2": {
+        "depRate": 77.96,
+        "dryRate": 52.81,
+        "wetRate": 25.04
+      },
+      "final_mg_m2": 77.99,
+      "rounding_mg_m2": 0.03,
+      "max_hourly_error": 0.01
+    },
+    "2024-07-22_29": {
+      "hours": 192,
+      "photos": 144,
+      "modeled_fire": false,
+      "sum_mg_m2": {
+        "depRate": 58.04,
+        "dryRate": 36.8,
+        "wetRate": 21.22
+      },
+      "final_mg_m2": 58.0,
+      "rounding_mg_m2": -0.04,
+      "max_hourly_error": 0.01
+    },
+    "2018-08-21_28": {
+      "hours": 192,
+      "photos": 0,
+      "modeled_fire": true,
+      "sum_mg_m2": {
+        "depRate": 143.93,
+        "dryRate": 13.92,
+        "wetRate": 129.96
+      },
+      "final_mg_m2": 143.92,
+      "rounding_mg_m2": -0.01,
+      "max_hourly_error": 0.01
+    }
+  }
+}

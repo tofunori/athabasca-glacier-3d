@@ -1,3 +1,7 @@
+import {analyze} from "./analysis.js";
+import {sun,clamp,driftAt,stockAt,snowStateAt,chapter,guided,sourceType,isDemo,validateArchive} from "./physics.js";
+const $=id=>document.getElementById(id);
+const studio=new URLSearchParams(location.search).has("studio");
 import "./style.css";
 import * as THREE from "three";
 import { GlacierScene } from "./glacierScene.js";
@@ -17,6 +21,7 @@ async function loadAllAssets() {
   const metaRes = await fetch(`./data/meta.json?v=${DATA_VER}`, { cache: "no-store" });
   if (!metaRes.ok) throw new Error("Impossible de charger les métadonnées du glacier.");
   const meta = await metaRes.json();
+  Object.values(meta.episodes).forEach(validateArchive);
 
   const demFile = meta.demFile || "dem_448.bin";
   const ringFile = meta.ring?.file || "dem_ring_320.bin";
@@ -65,16 +70,7 @@ function estimateLwin(taC, rhPct, cloudFrac) {
   return eps * 5.670374e-8 * Math.pow(tk, 4);
 }
 
-function swClearSkyWm2(hour, dateStr = "2023-08-18") {
-  const month = Number((dateStr || "2023-08-18").slice(5, 7)) || 8;
-  const peakByMonth = { 1: 230, 2: 340, 3: 520, 4: 690, 5: 840, 6: 900, 7: 870, 8: 800, 9: 640, 10: 450, 11: 280, 12: 205 };
-  const halfDayByMonth = { 1: 4.1, 2: 5.0, 3: 6.0, 4: 7.0, 5: 7.9, 6: 8.3, 7: 8.0, 8: 7.2, 9: 6.2, 10: 5.2, 11: 4.3, 12: 3.9 };
-  const noon = month >= 4 && month <= 10 ? 13.8 : 12.8;
-  const halfD = halfDayByMonth[month] || 7.2;
-  const x = (hour - noon) / halfD;
-  if (Math.abs(x) >= 1.0) return 0.0;
-  return (peakByMonth[month] || 800) * Math.pow(Math.cos(x * Math.PI * 0.5), 1.25);
-}
+
 
 const MONTH_FR = { 1: "janv.", 2: "févr.", 3: "mars", 4: "avr.", 5: "mai", 6: "juin", 7: "juil.", 8: "août", 9: "sept.", 10: "oct.", 11: "nov.", 12: "déc." };
 
@@ -104,6 +100,11 @@ async function fetchLiveAthabascaEpisode() {
   const data = await res.json();
   const h = data.hourly;
   const times = h.time;
+  const fields=["temperature_2m","relative_humidity_2m","wind_speed_10m","wind_direction_10m",
+    "shortwave_radiation","cloud_cover","cloud_cover_low","cloud_cover_mid","cloud_cover_high",
+    "weather_code","precipitation","snowfall"];
+  if(!times?.length || fields.some(k=>h[k]?.length!==times.length||h[k].some(x=>!Number.isFinite(x))))
+    throw Error("Prévision horaire incomplète");
   const dates = [...new Set(times.map((t) => t.slice(0, 10)))];
   const dayLabels = dates.map((ds) => `${Number(ds.slice(8, 10))} ${MONTH_FR[Number(ds.slice(5, 7))] || ds.slice(5, 7)}`);
 
@@ -160,23 +161,23 @@ async function fetchLiveAthabascaEpisode() {
       sw: Math.round(sw), lw: Math.round(lw),
       cloud: Number(cloud.toFixed(2)), clLow: Number(clLow.toFixed(2)),
       clMid: Number(clMid.toFixed(2)), clHigh: Number(clHigh.toFixed(2)), wmo,
-      plume: 0.0, pm25: 0.0, daod: 0.0,
+      plume:0,pm25:null,daod:null,
       precip: Number(precip.toFixed(2)), snMm: Number((snCm * 1.4).toFixed(2)),
       rainSnowM: Math.round(zRs), snowLineM: Math.round(snowLineM), snowFrac: Number(snowFrac.toFixed(2)),
       snowPackMm: Number(snowPackMm.toFixed(1)), rainCumMm: Number(rainCumMm.toFixed(1)),
-      dryRate: 0.0, wetRate: 0.0, depRate: 0.0, depCum: 0.0, wetFrac: 0.0, deltaAlpha: 0.0,
+      dryRate:null,wetRate:null,depRate:null,depCum:null,wetFrac:0,deltaAlpha:null,
     };
   });
 
   const episode = {
     id: "live-now",
-    label: "En direct · Athabasca",
-    tag: "Météo réelle",
-    isLive: true,
+    label: "Météo · Athabasca",
+    tag: "Prévision",
+    isLive:true, offset:data.utc_offset_seconds/3600,
     exactNas: false,
     nDays: dates.length,
     dayLabels,
-    subtitle: "Météo réelle en direct (Open-Meteo, 2 180 m, heure locale d'Alberta) : nuages bas/moyens/hauts, pluie/neige, vent et solaire.",
+    subtitle: "Prévision en direct (Open-Meteo, 2 180 m, heure locale d'Alberta) : nuages bas/moyens/hauts, pluie/neige, vent et solaire.",
     windBearingDeg: hours[nowIdx]?.wdir ?? 245,
     totalDepMgM2: 0.0,
     provenance: "Météo horaire en temps réel Open-Meteo pour le glacier Athabasca (52,1955° N, 117,2555° O, 2 180 m, America/Edmonton).",
@@ -195,8 +196,7 @@ function sampleSequenceAtStep(ep, tFloat) {
   const b = ep.hours[i1];
   const hourOfDay = a.h + f;
   const depCum = lerp(a.depCum ?? 0, b.depCum ?? 0, f);
-  const totDep = ep.totalDepMgM2 || ep.dailyDepMgM2 || 0;
-  const depCumFrac = totDep > 0.05 ? Math.log1p(depCum / 16.0) / Math.log1p(Math.max(totDep, 45.0) / 16.0) : 0.0;
+  const depCumFrac=clamp(depCum/200);
 
   return {
     t: tc,
@@ -236,7 +236,7 @@ function describePhase(epId, s, labMode) {
   if (labMode) return "Laboratoire météo manuel";
   const wmoTxt = wmoLabelFr(s.wmo);
   if (epId === "live-now") return `${wmoTxt || "Météo en direct"} · Nuages ${Math.round(s.cloud * 100)} %`;
-  if (s.hour < 6.0 || s.hour >= 21.5) {
+  if(sun(s.date,s.hour).el<=0){
     if (s.wetRate >= 2.0) return "Lessivage nocturne intense";
     if (s.precip >= 0.4) return s.rainSnowM < 2350 ? "Neige nocturne" : "Pluie nocturne · neige en altitude";
     if (s.pm25 !== null && s.pm25 >= 50) return `Fumée nocturne (${Math.round(s.pm25)} µg/m³)`;
@@ -284,7 +284,7 @@ const EP_META_UI = {
   "2021-08-12_19": { dot: "amber", title: "Août 2021 · 12–19", sub: "Record sec · ΔAOD 1,33" },
   "2024-07-22_29": { dot: "hot",   title: "Juil. 2024 · Jasper", sub: "ERA5 réel + 144 webcams" },
   "2018-08-21_28": { dot: "",      title: "Août 2018 · 21–28", sub: "AWS réelle + NAS (143,9 mg)" },
-  "live-now":      { dot: "live",  title: "En direct · Athabasca", sub: "Open-Meteo temps réel" },
+  "live-now":      { dot: "live",  title: "Météo · Athabasca", sub: "Open-Meteo temps réel" },
 };
 
 async function boot() {
@@ -310,10 +310,15 @@ async function boot() {
       return { el, lm };
     });
 
-    let currentEpId = "2023-08-17_24";
-    if (!meta.episodes[currentEpId]) currentEpId = Object.keys(meta.episodes)[0];
-    let currentT = EP_START_T[currentEpId] ?? 12.0;
-    let playing = true;
+    let currentEpId="2021-08-12_19",currentT=14,playing=false;
+    let needsRender=true;
+    let storyTime=null,storyStart=null,requestId=0;
+    const strip=$("splitView"),photo=$("splitPhoto"),effect=$("effect");
+    const tools=$("tools"),nav=document.querySelector(".hud-top-right");
+    function menu(open){tools.setAttribute("aria-expanded",String(open));nav.classList.toggle("opened",open);}
+    tools.onclick=()=>menu(!nav.classList.contains("opened"));
+    nav.addEventListener("click",e=>{if(e.target.closest("button"))menu(false)});
+    $("quality").onchange=()=>glacier.setQuality($("quality").value);
     const speeds = [0.5, 1, 2, 4];
     let speedIdx = 0;
     let showLabels = true;
@@ -421,10 +426,12 @@ async function boot() {
       lastCamKey = key;
 
       const row = ep.hours[idx];
+      currentCamLargeUrl="";
+      webcamImg.removeAttribute("src");
       if (ep.isLive) {
         webcamStamp.textContent = "En direct";
         webcamImg.classList.add("dimmed");
-        webcamOverlay.textContent = "Caméra Columbia Icefield en hibernation hivernale (archives 2019–2024 disponibles sur les autres séquences).";
+        webcamOverlay.textContent="Aucune archive associée à cette prévision.";
         webcamOverlay.classList.remove("hidden");
         webcamLink.href = "https://www.skaping.com/columbiaicefield";
         currentCamLargeUrl = "";
@@ -433,7 +440,7 @@ async function boot() {
       if (!ep.hasWebcam) {
         webcamStamp.textContent = row.dayLabel;
         webcamImg.removeAttribute("src");
-        webcamOverlay.textContent = "Archives Skaping disponibles dès juin 2019 (août 2018 antérieur).";
+        webcamOverlay.textContent = "En 2018, voir Analyse → Terrain pour les photos de la moraine.";
         webcamOverlay.classList.remove("hidden");
         webcamLink.href = "https://www.skaping.com/columbiaicefield";
         currentCamLargeUrl = "";
@@ -443,21 +450,21 @@ async function boot() {
         const smallUrl = buildSkapingUrl(row.cam, "small");
         currentCamLargeUrl = buildSkapingUrl(row.cam, "large");
         currentCamSkapingUrl = skapingArchiveDeepLink(row.camTs);
-        webcamStamp.textContent = `${row.dayLabel} · ${String(row.h).padStart(2, "0")}:00`;
+        webcamStamp.textContent=stamp(row);
         webcamLink.href = currentCamSkapingUrl;
         webcamImg.classList.remove("dimmed");
         webcamOverlay.classList.add("hidden");
         const loaderImg = new Image();
         loaderImg.onload = () => { if (lastCamKey === key) webcamImg.src = smallUrl; };
+        loaderImg.onerror=()=>{if(lastCamKey===key){webcamOverlay.textContent="Image indisponible";webcamOverlay.classList.remove("hidden");}};
         loaderImg.src = smallUrl;
         for (let step = 1; step <= 2; step++) {
           const nxt = ep.hours[idx + step];
           if (nxt && nxt.cam) preloadWebcamUrl(buildSkapingUrl(nxt.cam, "small"));
         }
       } else {
-        webcamStamp.textContent = `${row.dayLabel} · ${String(row.h).padStart(2, "0")}:00 (Nuit)`;
-        webcamImg.classList.add("dimmed");
-        webcamOverlay.textContent = "Nuit en montagne · prochaine image dès 05:00 MDT";
+        webcamStamp.textContent=row.dayLabel;
+        webcamOverlay.textContent="Aucune image pour cette heure.";
         webcamOverlay.classList.remove("hidden");
       }
     }
@@ -594,13 +601,21 @@ async function boot() {
       recTimer = setInterval(() => {
         recSec++;
         recLabel.textContent = `${recSec}s`;
-        if (recSec >= 20) stopRecording();
+        if (recSec >= 50) stopRecording();
       }, 1000);
     }
     btnRecTop.addEventListener("click", toggleRecording);
 
     // Presentation Mode (H)
     function setPresentationMode(on) {
+      if(!on){
+        if(storyTime!==null){
+          $("storyData").hidden=true;
+          glacier.setSplit(null);
+          document.body.classList.remove("story-end");
+          glacier.flyTo(glacier.view,true);
+        }
+        storyStart=null;storyTime=null;glacier.controls.enabled=glacier.view!=="top";}else compare(false);
       presentMode = on;
       document.body.classList.toggle("present-mode", on);
       presentBar.classList.toggle("hidden", !on);
@@ -636,7 +651,16 @@ async function boot() {
       const ui = EP_META_UI[currentEpId] || { dot: "amber", title: ep.label, sub: ep.tag || "" };
       epTriggerDot.className = `ep-dot ${ui.dot}`;
       epTriggerTitle.textContent = ui.title;
-      epTriggerSub.textContent = ui.sub;
+      epTriggerSub.textContent=sourceType(ep);
+      kpiSmoke.closest("div").querySelector(".kpi-label").textContent=ep.isLive?"Couverture":isDemo(ep)?"Indice de fumée":"PM₂,₅ · ΔAOD";
+      if(ep.isLive&&["depRate","pm25"].includes(chartMetric))chartMetric="precip";
+      for(const b of document.querySelectorAll(".ctab")){
+        b.disabled=ep.isLive&&["depRate","pm25"].includes(b.dataset.metric);
+        b.classList.toggle("active",b.dataset.metric===chartMetric);
+        if(b.dataset.metric==="pm25")b.textContent=isDemo(ep)?"Indice":"PM₂,₅";
+      }
+      document.querySelector('[data-mode="1"]').disabled=!!ep.isLive;
+      if(ep.isLive&&glacier.state.mode===1)setSurfaceMode(0);
 
       dayPillsWrap.innerHTML = "";
       const labels = ep.dayLabels || [];
@@ -648,6 +672,7 @@ async function boot() {
           b.className = "day-pill";
           b.textContent = lbl;
           b.addEventListener("click", () => {
+            setPlaying(false);
             currentT = Math.min(ep.hours.length - 1, dIdx * 24 + 12.0);
             syncTimeUI();
           });
@@ -659,55 +684,31 @@ async function boot() {
         dayPillEls = [];
       }
 
-      histBinHours = ep.hours.length > 96 ? 2 : 1;
-      const nBins = Math.ceil(ep.hours.length / histBinHours);
-      const vals = [];
-      for (let b = 0; b < nBins; b++) {
-        let acc = 0, cnt = 0;
-        for (let k = 0; k < histBinHours; k++) {
-          const idx = b * histBinHours + k;
-          if (idx < ep.hours.length) {
-            const r = ep.hours[idx];
-            if (chartMetric === "ta") acc += Math.max(0, (r.ta ?? 0) + 6.0);
-            else if (chartMetric === "pm25") acc += r.pm25 != null ? r.pm25 : (r.plume || 0) * 100.0;
-            else acc += r[chartMetric] || 0;
-            cnt++;
-          }
-        }
-        vals.push(acc / Math.max(cnt, 1));
-      }
-      const maxV = Math.max(...vals, 0.1);
-      histBars.innerHTML = "";
-      barEls = vals.map((v) => {
-        const el = document.createElement("div");
-        el.className = `hist-bar ${chartMetric}`;
-        let frac;
-        if (chartMetric === "depRate") frac = v <= 0.005 ? 0.0 : Math.log1p(v * 4.0) / Math.log1p(maxV * 4.0);
-        else if (chartMetric === "pm25") frac = v <= 0.5 ? 0.0 : Math.log1p(v * 0.25) / Math.log1p(maxV * 0.25);
-        else if (chartMetric === "precip") frac = v <= 0.02 ? 0.0 : Math.sqrt(v / maxV);
-        else frac = v / maxV;
-        el.style.height = `${Math.max(6, Math.round(frac * 100))}%`;
-        histBars.appendChild(el);
+      const demo=isDemo(ep)&&chartMetric==="pm25";
+      const vals=ep.hours.map(h=>demo?h.plume*100:h[chartMetric]);
+      const lo=Math.min(0,...vals),hi=Math.max(0,...vals),range=hi-lo||1;
+      const unit=demo?"indice /100":({pm25:"µg/m³",ta:"°C",precip:"mm/h",sw:"W/m²",depRate:"mg/m²/h"})[chartMetric];
+      $("scale").textContent="Pas horaire · "+fmtFr(lo,1)+" à "+fmtFr(hi,2)+" "+unit;
+      histBars.replaceChildren();
+      histBars.style.setProperty("--zero",(-lo/range)*100+"%");
+      barEls=vals.map(v=>{
+        const el=document.createElement("div");
+        el.className="hist-bar "+chartMetric;
+        el.style.height=Math.abs(v)/range*100+"%";
+        el.style.bottom=(Math.min(v,0)-lo)/range*100+"%";
+        histBars.append(el);
         return el;
       });
-      modalProvenance.textContent = ep.provenance || "";
+      modalProvenance.textContent=sourceType(ep)+" · "+(isDemo(ep)?"Série illustrative pour le feu.":ep.isLive?"Open-Meteo · prévision horaire.":"RAQDPS · différence entre simulations avec et sans feux.");
     }
 
     function updateLegend() {
       const m = glacier.state.mode;
       const ep = meta.episodes[currentEpId];
-      const totDep = ep.totalDepMgM2 || ep.dailyDepMgM2 || 30;
-      if (m === 0) {
-        legendBody.innerHTML = `
-          <div class="legend-title">Atmosphère &amp; manteau neigeux</div>
-          <div><span style="color:#eab308">■ Fumée 3D</span> (volumétrique) · <span style="color:#e2e8f0">■ Nuages</span> (altitude + ombres) · <span style="color:#5cc8ff">— Pluie/neige</span></div>
-        `;
-      } else if (m === 1) {
-        legendBody.innerHTML = `
-          <div class="legend-title">Dépôt cumulé EC + OM (mg m⁻²)</div>
-          <div class="legend-bar" style="background:linear-gradient(90deg,#14243d,#423d70,#bf4d2e,#f5a324,#fceb99)"></div>
-          <div class="legend-scale"><span>0</span><span>${fmtFr(totDep * 0.5, 0)}</span><span>${fmtFr(totDep, 1)} mg m⁻²</span></div>
-        `;
+      $("legendCard").classList.toggle("analytical",m!==0);
+      if(m===0){legendBody.replaceChildren();}
+      else if(m===1){
+        legendBody.innerHTML='<div class="legend-title">Cumul EC + OM · mg/m²'+(isDemo(ep)?" · fictif":"")+'</div><div class="legend-bar" style="background:linear-gradient(90deg,#1d293f,#4b3c79 25%,#b85230 55%,#f2a22b 82%,#fde78b)"></div><div class="legend-scale"><span>0</span><span>100</span><span>≥ 200</span></div>Valeur unique sur le masque neige/glace';
       } else if (m === 2) {
         legendBody.innerHTML = `
           <div class="legend-title">Surface glaciaire (NDSI + albédo)</div>
@@ -742,6 +743,7 @@ async function boot() {
     }
 
     function syncTimeUI() {
+      needsRender=true;
       const ep = meta.episodes[currentEpId];
       const base = sampleSequenceAtStep(ep, currentT);
       const s = { ...base };
@@ -774,12 +776,14 @@ async function boot() {
         syncSlidersToState(s);
       }
 
-      const swClear = swClearSkyWm2(s.hour, s.date);
-      const isDay = swClear >= 35.0;
-      const sunTrans = isDay ? Math.max(0.05, Math.min(1.0, s.sw / swClear)) : 0.05;
+      const solar=sun(s.date,s.hour,ep.offset);
+      const swClear=1090*Math.max(0,solar.y)**1.15;
+      const isDay=solar.el>0;
+      const sunTrans=isDay?clamp(s.sw/Math.max(swClear,1)):0;
       const maskPct = isDay ? Math.max(0, Math.min(99, Math.round((1.0 - sunTrans) * 100))) : 100;
 
       glacier.setMeteorology({
+        t:s.t,date:s.date,offset:ep.offset??-6,humidity:s.rh,drift:driftAt(ep,s.t),stocks:stockAt(ep,s.t),snowState:labActive?null:snowStateAt(ep,s.t),
         hour: s.hour,
         depCumFrac: s.depCumFrac,
         plumeDensity: s.plume,
@@ -797,17 +801,18 @@ async function boot() {
         swIn: s.sw,
         lwIn: s.lw,
         wetFrac: s.wetFrac,
-        totalDepMgM2: ep.totalDepMgM2 || ep.dailyDepMgM2 || 30,
+        totalDepMgM2:ep.totalDepMgM2??0,
       });
 
-      const isClean = glacier.state.compareClean;
+
       timeSlider.value = s.t.toFixed(2);
       clockDate.textContent = s.dayLabel;
       clockTime.textContent = formatHour(s.hour);
       clockPhase.textContent = describePhase(currentEpId, s, labActive);
-      presentClock.textContent = `${s.dayLabel} · ${formatHour(s.hour)} MDT`;
-      const pmTxt = s.pm25 != null ? `PM2,5 ${fmtFr(s.pm25, s.pm25 >= 10 ? 0 : 1)} µg/m³` : describePhase(currentEpId, s, labActive);
-      presentMeta.textContent = isClean ? "Référence propre" : `${pmTxt} · ${fmtFr(s.ta, 1)} °C`;
+      presentClock.textContent=s.dayLabel+" "+s.date.slice(0,4)+" · "+formatHour(s.hour)+" "+(ep.offset===-7?"MST":"MDT");
+      presentMeta.textContent=storyTime!==null?chapter(storyTime):sourceType(ep)+" · "+fmtFr(s.ta,1)+" °C";
+      if(!strip.hidden)refreshSplit();
+      timeSlider.setAttribute("aria-valuetext",presentClock.textContent);
 
       if (!isDay) {
         kpiSwLw.textContent = `Nuit · LW ${Math.round(s.lw)}`;
@@ -845,13 +850,8 @@ async function boot() {
       else if (s.rainSnowM >= 3460) kpiPrecip.textContent = `Pluie · ${fmtFr(s.precip, 1)} mm/h`;
       else kpiPrecip.textContent = `Mixte · ${fmtFr(s.precip, 1)} mm/h`;
 
-      kpiSnowPack.textContent = isClean ? "0,0 mm" : `${fmtFr(s.snowPackMm, 1)} mm éq.`;
-      if (isClean || ep.isLive) {
-        kpiDep.textContent = ep.isLive ? "Météo live (0 feu)" : "0,0 mg m⁻²";
-      } else {
-        const modeTag = s.depRate < 0.02 ? "0/h" : `+${fmtFr(s.depRate, s.depRate >= 10 ? 0 : 1)} ${s.wetFrac >= 0.5 ? "hum" : "sec"}`;
-        kpiDep.textContent = `${fmtFr(s.depCum, s.depCum >= 100 ? 0 : 1)} mg (${modeTag})`;
-      }
+      kpiSnowPack.textContent=fmtFr(s.snowPackMm,1)+" mm éq.";
+      kpiDep.textContent=ep.isLive?"Indisponible":fmtFr(s.depCum,2)+" mg/m²"+(isDemo(ep)?" · fictif":labActive?" · archive":"");
 
       const curBin = Math.floor(s.t / histBinHours);
       for (let i = 0; i < barEls.length; i++) {
@@ -874,7 +874,7 @@ async function boot() {
       iconPause.style.display = playing ? "block" : "none";
     }
     btnPlay.addEventListener("click", () => setPlaying(!playing));
-    setPlaying(true);
+    setPlaying(false);
 
     const btnSpeed = document.getElementById("btnSpeed");
     btnSpeed.addEventListener("click", () => {
@@ -882,7 +882,7 @@ async function boot() {
       btnSpeed.textContent = `${String(speeds[speedIdx]).replace(".", ",")}×`;
     });
 
-    timeSlider.addEventListener("input", () => { currentT = parseFloat(timeSlider.value); syncTimeUI(); });
+    timeSlider.oninput=()=>{setPlaying(false);currentT=+timeSlider.value;syncTimeUI()};
 
     document.querySelectorAll(".ctab").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -894,6 +894,7 @@ async function boot() {
     });
 
     function activateEpisode(nextId, startT = null) {
+      compare(false); requestId++;
       currentEpId = nextId;
       labActive = false;
       btnSyncAws.classList.add("hidden");
@@ -909,16 +910,18 @@ async function boot() {
       rebuildTimelineChrome();
       updateLegend();
       syncTimeUI();
-      setPlaying(nextId !== "live-now");
+      setPlaying(false);
     }
 
     document.querySelectorAll(".ep-item").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const nextId = btn.dataset.episode;
+        const pending=++requestId;
         if (nextId === "live-now") {
           liveTag.textContent = "Chargement…";
           try {
             const { nowIdx, episode } = await fetchLiveAthabascaEpisode();
+            if(pending!==requestId)return;
             meta.episodes["live-now"] = episode;
             const curH = episode.hours[nowIdx];
             liveTag.textContent = `${fmtFr(curH.ta, 0)} °C · ${Math.round(curH.cloud * 100)} %`;
@@ -952,19 +955,138 @@ async function boot() {
     slLabWind.addEventListener("input", () => { enterLab(); lab.wind = parseFloat(slLabWind.value); valLabWind.textContent = `${fmtFr(lab.wind, 1)} m/s`; syncTimeUI(); });
     btnSyncAws.addEventListener("click", () => { labActive = false; btnSyncAws.classList.add("hidden"); syncTimeUI(); });
 
-    const btnCompare = document.getElementById("btnCompare");
-    const setClean = (on) => { glacier.setCompareClean(on); btnCompare.classList.toggle("active", on); syncTimeUI(); };
-    btnCompare.addEventListener("pointerdown", () => setClean(true));
-    window.addEventListener("pointerup", () => { if (glacier.state.compareClean) setClean(false); });
-    btnCompare.addEventListener("pointerleave", () => { if (glacier.state.compareClean) setClean(false); });
-
-    window.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT") return;
-      if (e.code === "Space") { e.preventDefault(); setPlaying(!playing); }
-      if (e.key === "b" || e.key === "B") setClean(true);
-      if (e.key === "h" || e.key === "H") setPresentationMode(!presentMode);
+    const btnCompare=$("btnCompare");
+    function stamp(row){
+      if(!row.camTs)return "Heure inconnue";
+      const photoTime=new Date(row.camTs*1000);
+      const delta=Math.round((+photoTime-Date.parse(row.date))/60000-(row.h+6)*60);
+      return row.dayLabel+" · "+photoTime.toLocaleTimeString("fr-CA",{hour:"2-digit",minute:"2-digit",timeZone:"America/Edmonton"})+" ("+(delta>0?"+":"")+delta+" min)";
+    }
+    function refreshSplit(){
+      const kind=effect.value,frac=+$("portion").value/100;
+      strip.style.setProperty("--split",frac*100+"%");
+      const ep=meta.episodes[currentEpId],row=ep.hours[Math.round(currentT)];
+      glacier.setSplit(kind==="photo"?null:kind,frac);
+      const note=$("splitNote");
+      if(kind!=="photo"){
+        photo.hidden=true;photo.removeAttribute("src");
+        const visual=sampleSequenceAtStep(ep,currentT);
+        const absent=kind==="deposit"?visual.depCum===0:
+          kind==="smoke"?(!glacier.state.showSmoke||(labActive?lab.smoke:visual.plume)===0):
+          !labActive&&visual.snowPackMm===0&&visual.precip===0;
+        note.textContent=absent?"Effet absent à cette heure · déplacer le curseur temporel":
+          "Gauche · effet retiré  /  Droite · réglages actuels · "+sourceType(ep);
+        return;
+      }
+      const url=row.cam?buildSkapingUrl(row.cam,"large"):"";
+      if(!url){
+        photo.hidden=true;photo.removeAttribute("src");
+        note.textContent="Photo indisponible à cette heure";
+      }else if(photo.getAttribute("src")!==url){
+        photo.hidden=true;note.textContent="Chargement de la photo…";
+        photo.onload=()=>{
+          if(photo.getAttribute("src")!==url)return;
+          photo.hidden=false;note.textContent=stamp(row)+" · cadrage approximatif";
+        };
+        photo.onerror=()=>{photo.hidden=true;note.textContent="Photo indisponible"};
+        photo.src=url;
+      }
+    }
+    function compare(on){
+      strip.hidden=!on;document.body.classList.toggle("comparing",on);
+      btnCompare.setAttribute("aria-pressed",String(on));
+      if(!on){glacier.setSplit(null);photo.hidden=true;photo.removeAttribute("src");return;}
+      setPlaying(false);setSurfaceMode(0);setWebcamVisible(false);
+      const ep=meta.episodes[currentEpId];
+      effect.options[0].disabled=!!ep.isLive;
+      effect.options[2].disabled=!!ep.isLive&&!labActive;
+      effect.options[3].disabled=!ep.hasWebcam;
+      if(effect.selectedOptions[0].disabled)effect.value="snow";
+      effect.onchange();
+    }
+    effect.onchange=()=>{
+      if(effect.value==="photo"){
+        currentT=Math.round(currentT);setPlaying(false);
+        glacier.flyTo("webcam",true);syncTimeUI();
+      }else refreshSplit();
+    };
+    $("portion").oninput=refreshSplit;
+    btnCompare.onclick=()=>compare(strip.hidden);
+    $("endCompare").onclick=()=>compare(false);
+    $("btnAnalysis").onclick=()=>{
+      setPlaying(false);
+      analyze($("analysis"),meta.episodes[currentEpId],currentT,i=>{currentT=i;syncTimeUI()},
+        i=>activateEpisode("2018-08-21_28",i));
+    };
+    $("profile").onchange=e=>glacier.profile=+e.target.value;
+    function renderStory(seconds){
+      storyTime=clamp(seconds,0,50);
+      currentT=guided(storyTime);
+      const ep=meta.episodes[currentEpId],s=sampleSequenceAtStep(ep,currentT);
+      const panel=$("storyData");
+      panel.hidden=false;
+      const end=storyTime>=46;
+      document.body.classList.toggle("story-end",end);
+      glacier.setSplit(end?"snow":null,.5);
+      if(storyTime<=5)panel.textContent="ATHABASCA   /   SIMULATION   /   17–19 AOÛT 2023";
+      else if(storyTime<23){
+        if(!panel.querySelector("svg")){
+          panel.innerHTML="<b>Du panache aux précipitations</b>";
+          for(const [k,unit] of [["pm25","PM₂,₅ · µg/m³"],["depRate","Dépôt · mg/m²/h"],["precip","Pluie et neige · mm/h"]]){
+            const v=ep.hours.slice(23,32).map(h=>h[k]),peak=Math.max(...v);
+            const path=v.map((a,i)=>(i?"L":"M")+i*15+" "+(24-21*a/peak)).join(" ");
+            panel.insertAdjacentHTML("beforeend",`<div>${unit}<strong id="story-${k}"></strong></div><svg viewBox="0 0 121 26" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="#85d5f8" stroke-width="1.3"/><path stroke="#ffcc79"/></svg>`);
+          }
+        }
+        for(const k of ["pm25","depRate","precip"])$("story-"+k).textContent=fmtFr(s[k],2);
+        panel.querySelectorAll("path:last-child").forEach(p=>p.setAttribute("d","M"+(s.t-23)*15+" 0v26"));
+      }else if(storyTime<36){
+        panel.textContent="PM₂,₅  "+fmtFr(s.pm25,1)+" µg/m³   ·   Nuages bas  "+Math.round(s.clLow*100)+" %";
+      }else if(storyTime<41)panel.textContent="Transition vers le 19 août · neige récente";
+      else panel.textContent=(end?"Sans neige récente  |  Scène complète    ·    ":"")+"Neige  "+fmtFr(s.snowPackMm,1)+" mm éq.   ·   Cumul  "+fmtFr(s.depCum,2)+" mg/m²";
+      const view=seconds<10?"flyover":seconds<23?"onglacier":seconds<36?"webcam":"flyover";
+      if(glacier.view!==view)glacier.flyTo(view,true);
+      const p=glacier.presets[view],begin=seconds<10?0:seconds<23?10:seconds<36?23:36;
+      glacier.camera.position.copy(p.pos);
+      const duration=seconds<10?10:seconds<23?13:seconds<36?13:14;
+      const phase=clamp((seconds-begin)/duration);
+      const glide=phase*phase*(3-2*phase);
+      if(view==="flyover"){
+        glacier.camera.position.lerp(p.target,.10*glide);
+        glacier.camera.position.x+=.16*(glide-.5);
+      }
+      glacier.camera.fov=p.fov-(view==="webcam"?0:2.7*glide);
+      glacier.camera.updateProjectionMatrix();
+      glacier.controls.target.copy(p.target);glacier.controls.enabled=false;
+      syncTimeUI();
+    }
+    function startStory(){
+      $("btnReset").click();
+      for(const id of ["Clouds","Smoke","Precip","Shadows","SunArc","Isotherm","Contours"]){
+        const el=$("chk"+id);
+        el.checked=["Clouds","Smoke","Precip","Shadows"].includes(id);
+        el.dispatchEvent(new Event("change"));
+      }
+      $("profile").value="0";glacier.profile=0;
+      activateEpisode("2023-08-17_24",23);
+      setPresentationMode(true);
+      storyStart=studio?null:performance.now();renderStory(0);
+    }
+    $("story").onclick=startStory;
+    window.addEventListener("keydown",e=>{
+      if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||$("analysis").open)return;
+      if(e.key==="Escape"){
+        if(presentMode)setPresentationMode(false);
+        else if(!strip.hidden)compare(false);
+        else{menu(false);settingsDrawer.classList.add("hidden");$("infoModal").classList.add("hidden");}
+        return;
+      }
+      if(["INPUT","SELECT"].includes(e.target.tagName))return;
+      if(e.code==="KeyH"){setPresentationMode(!presentMode);return;}
+      if(storyTime!==null)return;
+      if(e.code==="Space"&&e.target.tagName!=="BUTTON"){e.preventDefault();setPlaying(!playing);}
+      if(e.code==="KeyB"&&!presentMode)compare(strip.hidden);
     });
-    window.addEventListener("keyup", (e) => { if (e.key === "b" || e.key === "B") setClean(false); });
 
     const presetBtns = document.querySelectorAll(".preset-group .pill-btn");
     presetBtns.forEach((btn) => {
@@ -986,6 +1108,7 @@ async function boot() {
 
     const modeBtns = document.querySelectorAll(".mode-btn");
     function setSurfaceMode(modeNum) {
+      if(modeNum!==0)compare(false);
       modeBtns.forEach((b) => b.classList.toggle("active", Number(b.dataset.mode) === modeNum));
       glacier.setMode(modeNum);
       updateLegend();
@@ -1012,10 +1135,11 @@ async function boot() {
 
     document.getElementById("btnReset").addEventListener("click", () => {
       labActive = false; btnSyncAws.classList.add("hidden");
-      glacier.flyTo("block");
-      presetBtns.forEach((b) => b.classList.toggle("active", b.dataset.preset === "block"));
-      slExag.value = "1.30"; valExag.textContent = "1,30×"; glacier.setExaggeration(1.30);
-      slBoost.value = "1.4"; valBoost.textContent = "1,4×"; glacier.setBoost(1.4);
+      compare(false);
+      presetBtns.forEach(b=>b.classList.toggle("active",b.dataset.preset==="flyover"));
+      slExag.value=slBoost.value="1";
+      valExag.textContent="1,00×";valBoost.textContent="1,0×";
+      glacier.setExaggeration(1);glacier.setBoost(1);glacier.flyTo("flyover",true);
       glacier.state.spin = false; document.getElementById("chkSpin").checked = false;
       setSurfaceMode(0);
       syncTimeUI();
@@ -1037,20 +1161,54 @@ async function boot() {
 
     window.addEventListener("resize", () => glacier.resize());
 
-    rebuildTimelineChrome();
-    updateLegend();
-    syncTimeUI();
+    $("quality").value=studio||innerWidth<700?"economy":"balanced";
+    $("quality").onchange();
+    setWebcamVisible(false);
+    activateEpisode(currentEpId,currentT);
+    document.querySelector('[data-preset="flyover"]').classList.add("active");
+    glacier.flyTo("flyover",true);
+    if(studio){
+      window.seekStory=seconds=>{if(storyTime===null)startStory();renderStory(seconds);glacier.update(0)};
+      window.drawFrame=()=>glacier.update(0);
+      window.benchmarkFrame=(t)=>{
+        const gl=glacier.renderer.getContext();
+        const start=performance.now();
+        window.seekStory(t);
+        const submitted=performance.now();
+        gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+        return {t,submitMs:submitted-start,completeMs:performance.now()-start,
+          geometry:glacier.renderer.info.memory.geometries,textures:glacier.renderer.info.memory.textures};
+      };
+    }
     loader.classList.add("done");
 
-    let lastNow = performance.now();
+    let lastNow=performance.now(),dirty=true;
+    const wake=()=>{dirty=true};
+    glacier.controls.addEventListener("change",wake);
+    for(const evt of ["click","change","input","resize","keydown","pointerup"])
+      window.addEventListener(evt,wake,true);
+    document.addEventListener("visibilitychange",()=>{lastNow=performance.now();wake()});
+    canvas.addEventListener("webglcontextlost",e=>{
+      e.preventDefault();setPlaying(false);setPresentationMode(false);
+      loaderSub.textContent="Interruption graphique · reconnexion en cours";
+      loader.classList.remove("done");
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{
+      loader.classList.add("done");glacier.resize();syncTimeUI();wake();
+    });
     function animate(now) {
       requestAnimationFrame(animate);
-      const dt = Math.min((now - lastNow) / 1000, 0.05);
-      lastNow = now;
-
-      if (playing) {
+      const elapsed=document.hidden?0:Math.max(0,(now-lastNow)/1000),dt=Math.min(elapsed,.1);
+      lastNow=now;
+      if(document.hidden||glacier.renderer.getContext().isContextLost())return;
+      if(!playing&&!glacier._camAnim&&!glacier.state.spin&&storyStart===null&&!dirty&&!needsRender&&recorder?.state!=="recording")return;
+      dirty=false;needsRender=false;
+      if(storyStart!==null){
+        renderStory(Math.min(50,(now-storyStart)/1000));
+        if(storyTime>=50)storyStart=null;
+      }else if(playing){
         const ep = meta.episodes[currentEpId];
-        currentT += dt * 1.5 * speeds[speedIdx];
+        currentT+=elapsed*1.5*speeds[speedIdx];
         if (currentT > ep.hours.length - 1) currentT = 0.0;
         syncTimeUI();
       }
@@ -1063,12 +1221,15 @@ async function boot() {
       compassN.style.left = `${(18 + 12 * Math.sin(rad) - 4).toFixed(1)}px`;
       compassN.style.top = `${(18 - 12 * Math.cos(rad) - 6).toFixed(1)}px`;
 
-      if (showLabels && !presentMode) {
+      if(showLabels&&!presentMode&&strip.hidden){
+        const placed=[];
         for (let i = 0; i < pins.length; i++) {
           const { el, lm } = pins[i];
           const p = glacier.projectLandmark(lm);
-          if (!p) el.style.opacity = "0";
+          if(!p||p.y<155||p.y>innerHeight-200||p.x<80||p.x>innerWidth-80||placed.length>=3||
+             placed.some(a=>Math.abs(a.x-p.x)<160&&Math.abs(a.y-p.y)<88))el.style.opacity="0";
           else {
+            placed.push(p);
             el.style.opacity = "1";
             el.style.left = `${p.x.toFixed(1)}px`;
             el.style.top = `${p.y.toFixed(1)}px`;
@@ -1077,7 +1238,7 @@ async function boot() {
         }
       }
     }
-    requestAnimationFrame(animate);
+    if(!studio)requestAnimationFrame(animate);else glacier.update(0);
   } catch (err) {
     console.error("Athabasca 3D v2 boot error:", err);
     loaderSub.textContent = "Erreur d'initialisation : " + (err?.message || String(err));

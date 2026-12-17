@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <script type="module" crossorigin src="./assets/index-Bu3SrI9O.js"></script>
+  <script type="module" crossorigin src="./assets/index-Bn3IL3Vn.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-D9oaRUgv.css">
 </head>
 <body>
@@ -129,7 +129,7 @@
     <nav class="hud-top-right hud-el" aria-label="Caméra, outils et présentation">
       <div class="preset-group">
         <button class="pill-btn" data-preset="block">Bloc 3D</button>
-        <button class="pill-btn" data-preset="webcam" title="Point de vue approximatif">Belvédère</button>
+        <button class="pill-btn" data-preset="webcam" title="Cadrage ajusté sur la ligne de crête">Belvédère</button>
         <button class="pill-btn" data-preset="onglacier">Glacier</button>
         <button class="pill-btn" data-preset="field" title="1,7 m au-dessus du modèle de terrain · texture synthétique">Terrain</button>
         <button class="pill-btn" data-preset="flyover">Survol</button>
@@ -168,6 +168,11 @@
 
     <!-- Collapsible Right Settings & Live Weather Lab Drawer -->
     <aside id="settingsDrawer" class="drawer hidden hud-el" aria-label="Réglages 3D et laboratoire météo">
+      <div style="display:grid;gap:.3rem;padding:.8rem 0;font-size:.82rem;line-height:1.4;color:#c4deec">
+        <strong id="surfaceDate" style="color:#86d9fa">Sentinel-2</strong>
+        <span id="reliefSource">Relief · GLO-30</span>
+        <span>Brume et plafond nuageux estimés</span>
+      </div>
       <label class="quality">Panache <select id="profile"><option value="0">Vallée</option><option value="1">En altitude</option><option value="2">Diffus</option></select></label>
       <label class="quality">Qualité du rendu <select id="quality"><option value="economy">Économie</option><option value="balanced" selected>Équilibrée</option><option value="high">Haute</option></select></label>
       <div class="drawer-section">
@@ -299,7 +304,7 @@
       </div>
       <div class="webcam-foot">
         <span>Columbia Icefield · Pursuit / Skaping</span>
-        <button id="btnMatchCam" class="wc-match-btn" title="Aligner la caméra 3D sur le point de vue approximatif de la webcam">Aligner 3D</button>
+        <button id="btnMatchCam" class="wc-match-btn" title="Aligner la caméra 3D sur le panorama de la webcam">Aligner 3D</button>
       </div>
       <div id="webcamResizeHandle" class="webcam-resize" title="Glisser pour redimensionner"></div>
     </aside>
@@ -407,7 +412,9 @@
           <button id="btnCloseInfo" class="icon-btn" aria-label="Fermer">×</button>
         </div>
         <div class="modal-body">
-          <p>Le relief Copernicus GLO-30 et l’image Sentinel-2 du 5 septembre 2024 servent de fond à tous les épisodes. Les détails fins sont synthétiques. Le belvédère et les photos ne sont pas recalés géométriquement.</p>
+          <p id="opticalNote">Chaque épisode utilise une image Sentinel-2 datée, indiquée dans les réglages. En cas d’indisponibilité, le fond du 5 septembre 2024 prend le relais. La couverture de neige et les ombres peuvent différer de celles de l’heure simulée.</p>
+          <p>Le relief associe Copernicus GLO-30 et les variations locales de 3 752 points de 2019. Sept stations GPS de 2020 orientent les motifs de glace. Les crevasses et la brume sont simulées. Le cadrage repose sur les crêtes du 12 août 2021.</p>
+          <p>Données Copernicus Sentinel modifiées, 2018–2024. Profils et GPS de W. Armstrong et coll. · Arctic Data Center · DOI 10.18739/A23R0PV5K.</p>
           <p>Les archives de dépôt combinent carbone élémentaire et matière organique. L’onglet Analyse distingue les apports de la fraction encore exposée dans un modèle exploratoire. Le fond neige/glace est un masque d’apparence. Le dépôt n’est pas mesuré pixel par pixel.</p>
           <p>La météo actuelle vient d’Open-Meteo. Le panache, l’extinction, la neige récente et les ombres sont des représentations simplifiées. Le laboratoire modifie la scène, sans recalculer la série de dépôts.</p>
           <p>Espace contrôle la lecture, B compare, H masque les outils et Échap revient à la scène. Le comparateur isole un effet visuel à la fois. Les captures 3D excluent la photo et les éléments d’interface.</p>

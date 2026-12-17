@@ -32,6 +32,9 @@ export function analyze(dialog,ep,t,seek,openDay){
   opticalLab(dialog.querySelector('#optics'));
   for(const button of dialog.querySelectorAll('[data-report]')){
     button.onclick=()=>{
+      dialog.querySelector("header strong").textContent={
+        hours:sourceType(ep),optics:"Expérience · BioSNICAR",field:"Station · HydroShare"
+      }[button.dataset.report];
       for(const option of dialog.querySelectorAll('[data-report]')){
         dialog.querySelector('#'+option.dataset.report).hidden=option!==button;
         option.setAttribute('aria-pressed',String(option===button));

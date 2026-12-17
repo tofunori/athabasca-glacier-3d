@@ -43,7 +43,7 @@ Dans une session Linux hébergée, après la compilation et l’installation de 
 | `python cloud/test_calage.py` | Test synthétique avec NumPy et SciPy |
 | `python cloud/calage.py points.csv --centre E N H --size W Hpx` | Ajustement à centre connu et focale inconnue. Repères en mètres et pixels, schéma dans [calage.py](../cloud/calage.py). |
 
-Le [carnet Colab](../cloud/Athabasca.ipynb) utilise Blender pour reconstruire le terrain central à partir d’une révision figée. La vue de référence utilise une lumière de contrôle. Les trois caméras supplémentaires reprennent les axes de Three.js. Le rendu Cycles est indépendant des shaders WebGL.
+Les onglets Optique et Terrain ainsi que la production vidéo sont décrits dans le [plan détaillé](plan-athabasca.md). Le [carnet Colab](../cloud/Athabasca.ipynb) utilise Blender pour reconstruire le terrain central à partir d’une révision figée. La vue de référence utilise la position solaire du 12 août 2021 à 14 h MDT et une intensité illustrative. Les trois caméras supplémentaires reprennent les axes de Three.js. Le rendu Cycles est indépendant des shaders WebGL.
 
 ## Avant une exploitation scientifique
 

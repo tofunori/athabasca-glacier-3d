@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--film',action='store_true')
+parser.add_argument('--part',nargs=2,type=int,metavar=('INDEX','COUNT'))
 parser.add_argument('--clean',action='store_true',help='film sans texte')
 parser.add_argument('--benchmark',action='store_true',help='5 plans, 3 répétitions synchronisées')
 parser.add_argument('--width',type=int,choices=[384,640,960,1280,1920,3840],default=640)
@@ -96,14 +97,18 @@ with sync_playwright() as p:
             page.add_style_tag(content='#storyData,#presentBar{display:none!important}')
             out=out/'sans-texte'
             out.mkdir(exist_ok=True)
-        for i in range(args.fps*50):
+        index,count=args.part or (0,1)
+        assert 0<=index<count<=args.fps*50
+        start_frame=index*args.fps*50//count
+        end_frame=(index+1)*args.fps*50//count
+        for i in range(start_frame,end_frame):
             filename=out/f'f{i:05d}.png'
             if filename.is_file() and filename.read_bytes().endswith(b'IEND\xaeB\x60\x82'):
                 continue
             frame(i/args.fps,filename)
-        subprocess.run(['ffmpeg','-y','-loglevel','error','-framerate',str(args.fps),'-i',str(out/'f%05d.png'),
-          '-frames:v',str(args.fps*50),'-c:v','libx264','-crf','17','-pix_fmt','yuv420p','-movflags','+faststart',
-          str(out/'Athabasca.mp4')],check=True)
+        subprocess.run(['ffmpeg','-y','-loglevel','error','-framerate',str(args.fps),'-start_number',str(start_frame),'-i',str(out/'f%05d.png'),
+          '-frames:v',str(end_frame-start_frame),'-c:v','libx264','-crf','17','-pix_fmt','yuv420p','-movflags','+faststart',
+          str(out/('Athabasca.mp4' if count==1 else f'part-{index:03d}.mp4'))],check=True)
     (out/'controle.json').write_text(json.dumps(dict(build=digest.hexdigest(),browser=browser.version,
         errors=errors,seconds=time.monotonic()-start,width=args.width),indent=2))
     browser.close()

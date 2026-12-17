@@ -47,3 +47,22 @@ test('récit monotone et génération déterministe',()=>{
   for(let i=1;i<=1200;i++){assert.equal(a(),b());assert.ok(guided(i/24)>=guided((i-1)/24));}
   assert.equal(guided(0),11);assert.equal(guided(50),62);
 });
+
+test('eau, âge de la neige et humidité par altitude',()=>{
+  for(const ep of Object.values(episodes))for(const z of altitudes){
+    let prev=0;
+    for(const x of integrate(ep,z)){
+      near(x.waterResidual,0);
+      assert.ok(x.runoff>=prev && x.liquid>=0 && x.liquid<=.05*x.swe+1e-10);
+      assert.ok(x.ageHours>=0 && x.maturity>=0 && x.maturity<=1 && x.wetness>=0 && x.wetness<=1);
+      if(!x.swe)assert.equal(x.ageHours,0);
+      prev=x.runoff;
+    }
+  }
+});
+test('chute, vieillissement puis fonte totale',()=>{
+  const h={precip:2,rainSnowM:1900,ta:-4,sw:0,depRate:0};
+  const [first,second,last]=integrate({hours:[h,{...h,precip:0},{...h,precip:0,ta:20}]});
+  near(first.swe,2);near(first.ageHours,0);near(second.ageHours,1);
+  near(last.swe,0);near(last.runoff,2);near(last.ageHours,0);
+});

@@ -536,7 +536,9 @@ export class GlacierScene {
     this.terrainUniforms = {
       uDrift:{value:this.drift}, uMist:{value:0}, uProfile:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
-      uStock:{value:new THREE.Vector3()}, uSnowEnabled:{value:1},
+      uStock:{value:new THREE.Vector3()},
+      uSnowBands:{value:[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()]},
+      uSnowEnabled:{value:1},
       uMaskTex: { value: maskTex },
       uAoTex: { value: this.aoTex },
       uMode: { value: 0.0 },
@@ -675,6 +677,7 @@ export class GlacierScene {
             return mix(light,rgb,tr);
           }
           uniform vec3 uStock;
+          uniform vec3 uSnowBands[3];
           uniform float uSnowEnabled;
           vec3 depHeatmap(float t) {
             vec3 c0 = vec3(0.012, 0.022, 0.055);
@@ -738,7 +741,13 @@ export class GlacierScene {
             ? mix(uStock.x,uStock.y,smoothstep(2050.,2650.,elevM))
             : mix(uStock.y,uStock.z,smoothstep(2650.,3400.,elevM));
 
-          // Physically realistic aspect- & gully-aware snow accumulation & meltback across the ENTIRE Rockies massif!
+          // Age and wetness are sensitivity scenarios. The archived cover retains its own extent.
+          vec3 packState = elevM<2650.
+            ? mix(uSnowBands[0],uSnowBands[1],smoothstep(2050.,2650.,elevM))
+            : mix(uSnowBands[1],uSnowBands[2],smoothstep(2650.,3400.,elevM));
+          float snowAge=packState.x*uSnowEnabled;
+          float waterFilm=packState.y*uSnowEnabled;
+          
           // Fresh snow holds longer in concave couloirs (topoCurv < 0.5) & cool north slopes (warmAspect < 0.5),
           // while melting off sun-exposed south rocky ridges first!
           float activeSnow = uSnowEnabled * clamp(uRainIntensity * 0.55, 0.0, 0.65) * smoothstep(uRainSnowM - 100.0, uRainSnowM + 100.0, elevM);
@@ -762,6 +771,8 @@ export class GlacierScene {
           float belowRainLine = 1.0 - smoothstep(uRainSnowM - 90.0, uRainSnowM + 110.0, elevM);
           float wetSurface = clamp(uRainIntensity * 0.62, 0.0, 0.78) * belowRainLine * (1.0 - freshSnow * 0.85);
 
+          float iceFilm=waterFilm*isIce*(1.-freshSnow);
+          wetSurface=max(wetSurface,.64*iceFilm);
           // Projected moving 3D cloud shadows gliding across the glacier & cliffs along the true sun vector!
           float cloudShadow = 1.0;
           if (uCloudShadowAmt > 0.08 && uDaylight > 0.08) {
@@ -801,6 +812,13 @@ export class GlacierScene {
             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.88, 0.93, 0.99), isSnow * 0.36);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * mix(vec3(0.68, 0.84, 0.98), vec3(0.96, 1.01, 1.06), iceCrev), isIce * 0.46);
 
+            // Depth shading inside synthetic fractures. Suppress subpixel detail at distance.
+            float fissure=(1.-iceCrev)*nearWeight*isIce*(1.-freshSnow);
+            float shadowDepth=clamp(fissure*(.5+.5*ledgeTex),0.,1.);
+            vec3 transmission=exp(-vec3(1.9,.68,.35)*shadowDepth);
+            diffuseColor.rgb*=transmission;
+            float rivulet=1.-smoothstep(.008,.052+fwidth(flowUV.x),abs(fbm2(flowUV*vec2(4.,39.))-.45));
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.07,.23,.29),rivulet*iceFilm*nearWeight*.36);
             float depVis = pow(clamp(localDepNorm, 0.0, 1.25), 0.78);
             float sootCover = clamp(depVis * 0.22 * uDepBoost * (0.20 + 0.80 * isCryo), 0.0, 0.72);
             float impurityEnrich = mix(0.85, 1.35, isIce) * (0.80 + 0.40 * fbm(vObjPos.xz * 3.2));
@@ -816,6 +834,8 @@ export class GlacierScene {
 
             // Crisp fresh alpine snow blanket across moraines, gullies, rock ledges & glacier
             vec3 freshSnowCol = vec3(0.82, 0.88, 0.95) * (0.88 + 0.15 * sastrugi + 0.07 * grain);
+            freshSnowCol*=mix(vec3(1.),vec3(.88,.92,.96),snowAge);
+            freshSnowCol*=1.-.075*waterFilm;
             diffuseColor.rgb = mix(diffuseColor.rgb, freshSnowCol, freshSnow * 0.94);
 
             // Proglacial Lac Sunwapta glacial rock-flour turquoise base + pale silt shoreline
@@ -868,7 +888,7 @@ export class GlacierScene {
           float rVal = 0.88;
           rVal = mix(rVal, 0.62, isSnow);
           rVal = mix(rVal, 0.28, isIce);
-          rVal = mix(rVal, 0.58, freshSnow * 0.75);
+          rVal = mix(rVal, 0.70-.16*snowAge-.18*waterFilm, freshSnow * 0.75);
           rVal = mix(rVal, 0.06, isLake);
           rVal = mix(rVal, 0.85, clamp(localDepNorm * 0.32 * isCryo, 0.0, 0.5));
           rVal = mix(rVal, 0.16, wetSurface * 0.75);
@@ -2290,7 +2310,7 @@ export class GlacierScene {
 
 
   setMeteorology({
-    hour, date, offset, t, drift, stocks, humidity,
+    hour, date, offset, t, drift, stocks, snowState, humidity,
     depCumFrac,
     plumeDensity,
     cloudCover,
@@ -2313,6 +2333,7 @@ export class GlacierScene {
     this.clock=t;
     this.drift.fromArray(drift);
     this.bands.fromArray(stocks);
+    this.terrainUniforms.uSnowBands.value.forEach((v,i)=>v.fromArray(snowState?.[i]??[0,0,0]));
     this.state.hour = hour;
     this.state.depProgress = depCumFrac;
     this.state.plumeDensity = plumeDensity;

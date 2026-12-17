@@ -1,5 +1,5 @@
 import {analyze} from "./analysis.js";
-import {sun,clamp,driftAt,stockAt,chapter,guided,sourceType,isDemo,validateArchive} from "./physics.js";
+import {sun,clamp,driftAt,stockAt,snowStateAt,chapter,guided,sourceType,isDemo,validateArchive} from "./physics.js";
 const $=id=>document.getElementById(id);
 const studio=new URLSearchParams(location.search).has("studio");
 import "./style.css";
@@ -783,7 +783,7 @@ async function boot() {
       const maskPct = isDay ? Math.max(0, Math.min(99, Math.round((1.0 - sunTrans) * 100))) : 100;
 
       glacier.setMeteorology({
-        t:s.t,date:s.date,offset:ep.offset??-6,humidity:s.rh,drift:driftAt(ep,s.t),stocks:stockAt(ep,s.t),
+        t:s.t,date:s.date,offset:ep.offset??-6,humidity:s.rh,drift:driftAt(ep,s.t),stocks:stockAt(ep,s.t),snowState:labActive?null:snowStateAt(ep,s.t),
         hour: s.hour,
         depCumFrac: s.depCumFrac,
         plumeDensity: s.plume,
@@ -1027,7 +1027,7 @@ async function boot() {
       const end=storyTime>=46;
       document.body.classList.toggle("story-end",end);
       glacier.setSplit(end?"snow":null,.5);
-      if(storyTime<=5)panel.textContent="SIMULATION   /   17–19 AOÛT 2023";
+      if(storyTime<=5)panel.textContent="ATHABASCA   /   SIMULATION   /   17–19 AOÛT 2023";
       else if(storyTime<23){
         if(!panel.querySelector("svg")){
           panel.innerHTML="<b>Du panache aux précipitations</b>";
@@ -1047,8 +1047,14 @@ async function boot() {
       if(glacier.view!==view)glacier.flyTo(view,true);
       const p=glacier.presets[view],begin=seconds<10?0:seconds<23?10:seconds<36?23:36;
       glacier.camera.position.copy(p.pos);
-      if(view==="flyover")glacier.camera.position.lerp(p.target,.009*(seconds-begin));
-      glacier.camera.fov=p.fov-(seconds-begin)*.24;
+      const duration=seconds<10?10:seconds<23?13:seconds<36?13:14;
+      const phase=clamp((seconds-begin)/duration);
+      const glide=phase*phase*(3-2*phase);
+      if(view==="flyover"){
+        glacier.camera.position.lerp(p.target,.10*glide);
+        glacier.camera.position.x+=.16*(glide-.5);
+      }
+      glacier.camera.fov=p.fov-(view==="webcam"?0:2.7*glide);
       glacier.camera.updateProjectionMatrix();
       glacier.controls.target.copy(p.target);glacier.controls.enabled=false;
       syncTimeUI();

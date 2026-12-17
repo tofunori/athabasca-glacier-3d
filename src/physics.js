@@ -26,6 +26,7 @@ export const sourceType = ep => ep.isLive ? "Prévision · dépôt indisponible"
   isDemo(ep) ? "Feu illustratif · ERA5" : "Dépôt modélisé · RAQDPS";
 export function integrate(ep, height=2180, wash=.25) {
   let exposed=0, buried=0, exported=0, swe=0, total=0, energy=0;
+  let ageHours=0,liquid=0,waterIn=0,runoff=0;
   const hours = ep.hours;
   return hours.map((h,i)=>{
     if (ep.isLive || h.depRate == null || !Number.isFinite(h.depRate) || h.depRate<0)
@@ -40,12 +41,24 @@ export function integrate(ep, height=2180, wash=.25) {
     const sink = (exposed+.5*Math.min(add,h.wetRate||0))*cover;
     buried += sink;
     exposed += add-sink;
+    // Track age weighted by SWE. New snow has age zero. Uniform ablation.
+    ageHours=swe+snow>0 ? (ageHours+1)*swe/(swe+snow) : 0;
     swe += snow;
+    waterIn+=h.precip;
     const melt = Math.min(swe,Math.max(0,.14*(air-1)+.0018*Math.max(0,h.sw-220)));
     const release = swe>0 ? buried*melt/swe : 0;
     buried -= release;
     exposed += release;
     swe -= melt;
+    if(swe<1e-9) ageHours=0;
+    // One-hour bucket. The liquid capacity is a scenario parameter (5% SWE).
+    const available=liquid+rain+melt;
+    liquid=Math.min(available,.05*swe);
+    const drainage=available-liquid;
+    runoff+=drainage;
+    const waterResidual=waterIn-swe-liquid-runoff;
+    const wetness=swe>0 ? clamp(liquid/(.05*swe)) : clamp(drainage/2);
+    const maturity=swe>0 ? 1-Math.exp(-ageHours/48) : 0;
     const out = exposed*(1-Math.exp(-wash*(rain+melt)/10));
     exported += out;
     exposed -= out;
@@ -54,7 +67,8 @@ export function integrate(ep, height=2180, wash=.25) {
     const watts = Number.isFinite(h.deltaAlpha) && Number.isFinite(h.sw) && !isDemo(ep)
       ? -h.deltaAlpha*h.sw : null;
     if(watts!==null) energy += watts*.0036;
-    return {total, exposed,buried,exported,swe,residual,watts,energy:watts===null?null:energy};
+    return {total, exposed,buried,exported,swe,residual,watts,ageHours,maturity,liquid,
+      wetness,runoff,drainage,waterIn,waterResidual,snow,rain,melt,energy:watts===null?null:energy};
   });
 }
 
@@ -87,6 +101,15 @@ export function stockAt(ep,t) {
     const a=bands[j]?.[i]?.exposed??0;
     const b=bands[j]?.[i+1]?.exposed??a;
     return 1-Math.exp(-(a+(b-a)*(t-i))/100);
+  });
+}
+export function snowStateAt(ep,t){
+  const {bands}=histories(ep);
+  if(!bands.length)return Array.from({length:3},()=>[0,0,0]);
+  const i=Math.floor(t);
+  return [0,3,6].map(j=>{
+    const a=bands[j][i], b=bands[j][i+1]??a;
+    return ["maturity","wetness","swe"].map(k=>a[k]+(b[k]-a[k])*(t-i));
   });
 }
 export function guided(seconds){

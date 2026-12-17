@@ -28,3 +28,59 @@ jobs:
             studio
             dist
           retention-days: 7
+
+  extraits:
+    if: contains(github.event.head_commit.message, '[film-50s]')
+    needs: controle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts && npm run build
+      - run: python -m pip install playwright==1.55.0
+      - run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+      - run: python cloud/studio.py --browser /usr/bin/google-chrome --width 960 --fps 12 --film --part ${{ matrix.part }} 6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ matrix.part }}
+          path: studio/*/part-*.mp4
+          if-no-files-found: error
+          retention-days: 2
+  montage:
+    needs: extraits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plan-*
+          merge-multiple: true
+      - run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+      - name: Assembler et vérifier les 600 images
+        run: |
+          for i in 0 1 2 3 4 5; do
+            find . -name "part-00$i.mp4" -printf "file '%p'\n" >> liste.txt
+          done
+          test "$(wc -l < liste.txt)" = 6
+          ffmpeg -v error -f concat -safe 0 -i liste.txt -c copy -movflags +faststart Athabasca-50s.mp4
+          ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=width,height,nb_read_frames,duration -of json Athabasca-50s.mp4 > controle-film.json
+          cat controle-film.json
+          python -c "import json; s=json.load(open('controle-film.json'))['streams'][0]; assert (s['width'],s['height'],int(s['nb_read_frames']))==(960,540,600) and abs(float(s['duration'])-50)<.06"
+          ffmpeg -v error -i Athabasca-50s.mp4 -vf "select='eq(n,24)+eq(n,180)+eq(n,340)+eq(n,576)',scale=640:-1,tile=2x2" -frames:v 1 Apercu.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Athabasca-Cinema
+          path: |
+            Athabasca-50s.mp4
+            controle-film.json
+            Apercu.jpg
+          retention-days: 60

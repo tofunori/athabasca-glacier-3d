@@ -2,6 +2,36 @@ import { sun, seeded, clamp } from "./physics.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
+// Shared by the glacier and the surrounding relief. This is a visual
+// reconstruction from humidity and cloud cover, not measured visibility.
+const valleyMist = /* glsl */ `
+  uniform float uOverview;
+  vec3 valley(vec3 rgb, vec3 endPt) {
+    if (uMist < .001) return rgb;
+    // Orthographic rays are parallel in map view.
+    vec3 eye = isOrthographic ? vec3(endPt.x, cameraPosition.y, endPt.z) : cameraPosition;
+    vec3 ray = endPt - eye;
+    vec3 km = vec3(ray.x, ray.y / uExag, ray.z);
+    float column = 0.;
+    for (int j=0; j<8; ++j) {
+      vec3 p = eye + ray * ((float(j)+.5) / 8.);
+      float h = p.y / uExag;
+      float agl = max(0., h - groundLevel(p.xz));
+      float cells = vnoise(p.xz*.73 - uDrift*.31 + vec2(h*.25));
+      // Keep the moist layer close to the relief. Elevated clouds have
+      // their own pass, so do not increase fog with absolute altitude.
+      column += exp(-agl / .48) * (.24 + .64*cells);
+    }
+    float tau = column * length(km) * uMist / 8.;
+    // A distant diorama needs a gentler falloff than an immersed camera.
+    // Smoothly limit only this inferred mist, never the wildfire plume.
+    float limit = mix(.85, .10, uOverview);
+    float tr = exp(-tau / (1. + tau / limit));
+    vec3 light = mix(vec3(.008,.014,.025), vec3(.42,.49,.58), uDaylight);
+    return mix(light, rgb, tr);
+  }
+`;
+
 /**
  * Three.js 3D Photorealistic Glacier & Multi-Day Alpine Atmosphere Simulator (v2):
  * - HDR linear-space Rayleigh + Mie Sky Dome with seamless volumetric horizon smoke band & alpine stars
@@ -534,7 +564,7 @@ export class GlacierScene {
     this.terrainGeo = geo;
 
     this.terrainUniforms = {
-      uDrift:{value:this.drift}, uMist:{value:0}, uProfile:{value:0},
+      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uStock:{value:new THREE.Vector3()},
       uSnowBands:{value:[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()]},
@@ -660,22 +690,7 @@ export class GlacierScene {
             if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
             return exp(-agl/.75-height*.30);
           }
-          vec3 valley(vec3 rgb,vec3 endPt){
-            if(uMist<.001)return rgb;
-            vec3 ray=endPt-cameraPosition;
-            float depth=0.;
-            for(int j=0;j<8;j++){
-              vec3 p=cameraPosition+ray*((float(j)+.5)/8.);
-              float h=p.y/uExag;
-              float agl=max(0.,h-groundLevel(p.xz));
-              float cells=vnoise(p.xz*.73-uDrift*.31+vec2(h*.25));
-              float ceiling=smoothstep(.06,1.15,h+cells*.33);
-              depth+=exp(-agl*.68)*(.42+ceiling)*(.6+.72*cells);
-            }
-            float tr=exp(-depth*length(ray)*uMist/8.);
-            vec3 light=mix(vec3(.008,.014,.025),vec3(.57,.63,.69),uDaylight);
-            return mix(light,rgb,tr);
-          }
+          ${valleyMist}
           uniform vec3 uStock;
           uniform vec3 uSnowBands[3];
           uniform float uSnowEnabled;
@@ -1154,7 +1169,7 @@ export class GlacierScene {
     this.ringGeo = geo;
 
     this.ringUniforms = {
-      uDrift:{value:this.drift}, uMist:{value:0}, uProfile:{value:0},
+      uDrift:{value:this.drift}, uMist:{value:0}, uOverview:{value:0}, uProfile:{value:0},
       uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uRingAoTex: { value: this.ringAoTex },
       uSunDir: { value: this._sunDir.clone() },
@@ -1241,22 +1256,7 @@ export class GlacierScene {
             if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
             return exp(-agl/.75-height*.30);
           }
-          vec3 valley(vec3 rgb,vec3 endPt){
-            if(uMist<.001)return rgb;
-            vec3 ray=endPt-cameraPosition;
-            float depth=0.;
-            for(int j=0;j<8;j++){
-              vec3 p=cameraPosition+ray*((float(j)+.5)/8.);
-              float h=p.y/uExag;
-              float agl=max(0.,h-groundLevel(p.xz));
-              float cells=vnoise(p.xz*.73-uDrift*.31+vec2(h*.25));
-              float ceiling=smoothstep(.06,1.15,h+cells*.33);
-              depth+=exp(-agl*.68)*(.42+ceiling)*(.6+.72*cells);
-            }
-            float tr=exp(-depth*length(ray)*uMist/8.);
-            vec3 light=mix(vec3(.008,.014,.025),vec3(.57,.63,.69),uDaylight);
-            return mix(light,rgb,tr);
-          }
+          ${valleyMist}
         void main() {
           if (uRingAlpha < 0.02) discard;
           float inBox = max(abs(vWorldPos.x), abs(vWorldPos.z));
@@ -1391,6 +1391,7 @@ export class GlacierScene {
     // with soft DEM terrain-intersection fade (wrapping naturally around peaks!) & golden sunset rim lighting!
     this.cloudGroup = new THREE.Group();
     this.cloudUniforms = {
+      uPuffGain: { value: 1.0 },
       uDrift:{value:this.drift},
       uTime: { value: 0.0 },
       uCloudCover: { value: 0.4 },
@@ -1472,6 +1473,7 @@ export class GlacierScene {
         uniform vec2 uDrift;
         attribute vec2 aSeed;
         uniform float uTime;
+        uniform float uPuffGain;
         uniform float uCloudLow;
         uniform float uCloudMid;
         uniform float uStormIntensity;
@@ -1534,7 +1536,7 @@ export class GlacierScene {
           float camDist = length(center - cameraPosition);
           float nearFade = smoothstep(0.65, 2.1, camDist);
           float edgeDom = 1.0 - smoothstep(domain * 0.34, domain * 0.52, max(abs(cxz.x), abs(cxz.y)));
-          vOpacity = vis * nearFade * edgeDom * (0.34 + 0.30 * cover);
+          vOpacity = uPuffGain * vis * nearFade * edgeDom * (0.34 + 0.30 * cover);
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
         }
       `,
@@ -2642,6 +2644,15 @@ export class GlacierScene {
     }
 
     const analytical=this.state.mode===1||this.state.mode===2;
+    const mist = this.state.showClouds && !analytical
+      ? clamp(((this.state.humidity ?? 65) - 83) / 17) * this.state.cloudLow
+        * (.12 + .52 * clamp(this.state.precipMmH / .8))
+      : 0;
+    const overview = this.view === "top" ? 1 : Math.max(
+      smoothstep(5, 12, camDistTarget), smoothstep(.8, 4, camAGL / this.state.exag)
+    );
+    // Avoid stacking an opaque bank of billboards over the valley mist.
+    this.cloudUniforms.uPuffGain.value = 1 - .62 * overview * smoothstep(0, .24, mist);
     const wet=!analytical && this.state.showPrecip && this.state.precipMmH>.02;
     this.rainLines.visible=wet&&immersion>.01;
     this.snowPoints.visible=wet&&midVisible>.01;
@@ -2653,7 +2664,8 @@ export class GlacierScene {
       this.virgaUniforms,this.rainUniforms,this.snowUniforms]) {
       if(!u)continue;
       u.uTime.value=this.clock*1.33;
-      if(u.uMist)u.uMist.value=this.state.showClouds&&!analytical ? clamp(((this.state.humidity??65)-83)/17)*this.state.cloudLow*(.12+.52*clamp(this.state.precipMmH/.8)) : 0;
+      if (u.uMist) u.uMist.value = mist;
+      if (u.uOverview) u.uOverview.value = overview;
       if(u.uProfile)u.uProfile.value=this.profile;
     }
     this._paint();

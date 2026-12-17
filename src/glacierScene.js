@@ -1,3 +1,4 @@
+import { sun, seeded, clamp } from "./physics.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
@@ -14,6 +15,13 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
  */
 export class GlacierScene {
   constructor(canvas, meta, demU16, rgbTex, maskTex, aoTex = null, ringU16 = null, ringAoTex = null) {
+    this.random = seeded();
+    this.drift = new THREE.Vector2();
+    this.bands = new THREE.Vector3();
+    this.profile = 0;
+    this.split = null;
+    this.clock = 0;
+    this.view = 'block';
     this.canvas = canvas;
     this.meta = meta;
     this.G = meta.grid;
@@ -58,18 +66,18 @@ export class GlacierScene {
     this.ringAoTex.wrapT = THREE.ClampToEdgeWrapping;
 
     this.state = {
-      exag: 1.3,
+      exag: 1,
       mode: 0,
       contours: false,
       showSmoke: true,
       showClouds: true,
       showPrecip: true,
-      showIsotherm: true,
-      showSunArc: true,
+      showIsotherm: false,
+      showSunArc: false,
       showHorizon: false,
       shadows: true,
       spin: false,
-      boost: 1.4,
+      boost: 1,
       compareClean: false,
       hour: 13.0,
       depProgress: 0.0,
@@ -100,7 +108,7 @@ export class GlacierScene {
     this._buildSurroundingRockies(ringU16);
     this._buildCloudDeck();
     this._buildPrecipVolume();
-    this._buildValleyMistAndSpindrift();
+
     this._buildRealisticNearRain();
     this._buildRealisticSnow();
     this._initCameraPresets();
@@ -108,11 +116,12 @@ export class GlacierScene {
   }
 
   _sampleDemNormalized(u, v) {
-    const col = Math.max(0, Math.min(this.G - 1, Math.round(u * (this.G - 1))));
-    const row = Math.max(0, Math.min(this.G - 1, Math.round(v * (this.G - 1))));
-    return this.demZ[row * this.G + col];
+    const n = this.G;
+    const x=clamp(u)*(n-1), z=clamp(v)*(n-1);
+    const i=Math.min(n-2, Math.floor(x)), j=Math.min(n-2, Math.floor(z));
+    const k=i+j*n, dx=x-i, dz=z-j, h=this.demZ;
+    return (1-dz)*((1-dx)*h[k]+dx*h[k+1])+dz*((1-dx)*h[k+n]+dx*h[k+n+1]);
   }
-
   _sampleDemXZ(x, z) {
     const u = Math.max(0, Math.min(1, x / this.sizeX + 0.5));
     const v = Math.max(0, Math.min(1, z / this.sizeY + 0.5));
@@ -123,7 +132,7 @@ export class GlacierScene {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -137,7 +146,12 @@ export class GlacierScene {
     // Unified physical Rayleigh + 3D volumetric ray-marched smoke handles aerial perspective directly in linear radiance space!
     this.scene.fog = null;
 
-    this.camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.04, 260);
+    this.camera = new THREE.PerspectiveCamera(38, 16/9, 0.001, 260);
+    this.mapCamera = new THREE.OrthographicCamera(-6,6,6,-6,.01,70);
+    this.mapCamera.position.set(0,19,0);
+    this.mapCamera.up.set(0,0,-1);
+    this.mapCamera.lookAt(0,0,0);
+    this.mapCamera.updateMatrixWorld();
     this.camera.position.set(9.4, 8.5, -10.3);
 
     this.controls = new OrbitControls(this.camera, this.canvas);
@@ -145,7 +159,8 @@ export class GlacierScene {
     this.controls.dampingFactor = 0.065;
     this.controls.minDistance = 0.45;
     this.controls.maxDistance = 30.0;
-    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.maxPolarAngle = Math.PI * .84;
+    this.controls.addEventListener("start",()=>{ this._camAnim=null; this.view="free"; });
     this.controls.target.set(0.0, 0.55, 0.15);
     this.controls.update();
 
@@ -384,16 +399,7 @@ export class GlacierScene {
     this.sunGroup = new THREE.Group();
     const arcR = 7.4;
     const arcPts = [];
-    for (let h = 6.2; h <= 20.8; h += 0.2) {
-      const dp = Math.max(-1.0, Math.min(1.0, (h - 13.5) / 7.1));
-      const az = ((180 + dp * 110) * Math.PI) / 180;
-      const el = (Math.max(1.5, Math.cos(dp * Math.PI * 0.5) * 38.0) * Math.PI) / 180;
-      arcPts.push(new THREE.Vector3(
-        arcR * Math.cos(el) * Math.sin(az),
-        0.55 + arcR * Math.sin(el) * 0.62,
-        -arcR * Math.cos(el) * Math.cos(az)
-      ));
-    }
+    for (const v of this._dayArc("2023-08-18",-6)) arcPts.push(v);
     const arcGeo = new THREE.BufferGeometry().setFromPoints(arcPts);
     this.sunArcMat = new THREE.LineDashedMaterial({
       color: 0xfde047,
@@ -528,11 +534,14 @@ export class GlacierScene {
     this.terrainGeo = geo;
 
     this.terrainUniforms = {
+      uDrift:{value:this.drift}, uMist:{value:0}, uProfile:{value:0},
+      uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
+      uStock:{value:new THREE.Vector3()}, uSnowEnabled:{value:1},
       uMaskTex: { value: maskTex },
       uAoTex: { value: this.aoTex },
       uMode: { value: 0.0 },
       uContours: { value: 0.0 },
-      uShowIsotherm: { value: 1.0 },
+      uShowIsotherm: { value: 0.0 },
       uDepCumFrac: { value: 0.0 },
       uDepBoost: { value: this.state.boost },
       uRainSnowM: { value: this.state.rainSnowM },
@@ -635,6 +644,38 @@ export class GlacierScene {
           float fbm2(vec2 p) {
             return 0.65 * vnoise(p) + 0.35 * vnoise(p * 2.13 + vec2(5.7, 9.2));
           }
+          uniform vec2 uDrift;
+          uniform float uMist, uProfile, uLocalRange;
+          uniform sampler2D uLocalDem;
+          float groundLevel(vec2 p){
+            float border=1.-smoothstep(5.15,5.5,max(abs(p.x),abs(p.y)));
+            return texture2D(uLocalDem,clamp(.5+p/11.,0.,1.)).r*uLocalRange*border;
+          }
+          float density(vec3 p){
+            float height=p.y/uExag;
+            float agl=max(0.,height-groundLevel(p.xz));
+            if(uProfile>1.5)return .52;
+            if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
+            return exp(-agl/.75-height*.30);
+          }
+          vec3 valley(vec3 rgb,vec3 endPt){
+            if(uMist<.001)return rgb;
+            vec3 ray=endPt-cameraPosition;
+            float depth=0.;
+            for(int j=0;j<8;j++){
+              vec3 p=cameraPosition+ray*((float(j)+.5)/8.);
+              float h=p.y/uExag;
+              float agl=max(0.,h-groundLevel(p.xz));
+              float cells=vnoise(p.xz*.73-uDrift*.31+vec2(h*.25));
+              float ceiling=smoothstep(.06,1.15,h+cells*.33);
+              depth+=exp(-agl*.68)*(.42+ceiling)*(.6+.72*cells);
+            }
+            float tr=exp(-depth*length(ray)*uMist/8.);
+            vec3 light=mix(vec3(.008,.014,.025),vec3(.57,.63,.69),uDaylight);
+            return mix(light,rgb,tr);
+          }
+          uniform vec3 uStock;
+          uniform float uSnowEnabled;
           vec3 depHeatmap(float t) {
             vec3 c0 = vec3(0.012, 0.022, 0.055);
             vec3 c1 = vec3(0.070, 0.045, 0.190);
@@ -648,11 +689,11 @@ export class GlacierScene {
           }
           // High-definition procedural surface micro-height for analytical world-space bump normals (sharp limestone ledges, talus, glacier crevasses/ogives, wind sastrugi, lake waves)
           float terrainMicroHeight(vec2 xz, float elevM, float isCryo, float isSnow, float isIce, float freshSnow, float isLake) {
-            vec2 wa = vec2(dot(xz, uWindDir), dot(xz, vec2(-uWindDir.y, uWindDir.x)));
+            vec2 wa = vec2(xz.x+.25*xz.y,xz.y-.25*xz.x);
             float strata = sin(elevM * 0.14 + fbm2(xz * 3.0) * 4.2) * 0.55;
             float crags = (fbm2(xz * 14.0) - 0.5) * 1.15 + (vnoise(xz * 48.0) - 0.5) * 0.55;
             float rockH = strata + crags;
-            float crev = abs(sin(xz.x * 24.0 - xz.y * 28.0 + fbm2(xz * 7.5) * 3.4));
+            float crev = smoothstep(.15,.45,abs(fbm2(xz*vec2(8.,21.)+vnoise(xz*2.1))-.42));
             float iceH = (crev - 0.5) * 0.85 + (vnoise(xz * 36.0) - 0.5) * 0.65;
             float snowDrift = (fbm2(vec2(wa.x * 6.5, wa.y * 19.0)) - 0.5) * 0.80 + (vnoise(xz * 44.0) - 0.5) * 0.25;
             float h = mix(rockH, mix(iceH, snowDrift * 0.55, isSnow), isCryo);
@@ -687,16 +728,15 @@ export class GlacierScene {
           float isIce = isCryo * (1.0 - smoothstep(0.38, 0.58, visAlb));
           float isLake = smoothstep(0.22, 0.62, water);
 
-          vec2 windAligned = vec2(
-            dot(vObjPos.xz, uWindDir),
-            dot(vObjPos.xz, vec2(-uWindDir.y, uWindDir.x))
-          );
+          vec2 windAligned = vec2(vObjPos.x + .25*vObjPos.z,vObjPos.z-.25*vObjPos.x);
           float sastrugi = fbm(vec2(windAligned.x * 4.5, windAligned.y * 12.0));
           float grain = fbm(vObjPos.xz * 18.0);
           float microShade = mix(1.0, 0.85 + 0.22 * sastrugi, isSnow) * (0.91 + 0.15 * grain);
 
-          float plumePattern = 0.68 + 0.46 * fbm(vObjPos.xz * 0.55 + uWindDir * 1.4) + 0.22 * (1.0 - elevT);
-          float localDepNorm = clamp(uDepCumFrac * plumePattern, 0.0, 1.35);
+          // Visual response of the illustrative exposed stock, stable under a wind change.
+          float localDepNorm = elevM < 2650.0
+            ? mix(uStock.x,uStock.y,smoothstep(2050.,2650.,elevM))
+            : mix(uStock.y,uStock.z,smoothstep(2650.,3400.,elevM));
 
           // Physically realistic aspect- & gully-aware snow accumulation & meltback across the ENTIRE Rockies massif!
           // Fresh snow holds longer in concave couloirs (topoCurv < 0.5) & cool north slopes (warmAspect < 0.5),
@@ -717,7 +757,7 @@ export class GlacierScene {
           float rockCrevice = smoothstep(0.55 - 0.65 * snowDepthNorm, 0.88 - 0.45 * snowDepthNorm, patchNoise * 0.55 + ledgeTex * 0.28 + (0.65 - topoCurv) * 0.35 + snowDepthNorm * 0.52);
           float terrainHold = mix(rockCrevice, 1.0, isCryo * 0.55 + snowDepthNorm * 0.45);
 
-          float freshSnow = clamp(snowDepthNorm * elevMask * slopeHold * terrainHold * notLake * 1.14, 0.0, 0.96);
+          float freshSnow = uSnowEnabled * clamp(snowDepthNorm * elevMask * slopeHold * terrainHold * notLake * 1.14, 0.0, 0.96);
 
           float belowRainLine = 1.0 - smoothstep(uRainSnowM - 90.0, uRainSnowM + 110.0, elevM);
           float wetSurface = clamp(uRainIntensity * 0.62, 0.0, 0.78) * belowRainLine * (1.0 - freshSnow * 0.85);
@@ -726,7 +766,7 @@ export class GlacierScene {
           float cloudShadow = 1.0;
           if (uCloudShadowAmt > 0.08 && uDaylight > 0.08) {
             vec2 shP = vObjPos.xz + uSunDir.xz * ((3.5 - vObjPos.y) / max(uSunDir.y, 0.24));
-            float cn = fbm(shP * 0.25 - uWindDir * uTime * 0.062);
+            float cn = fbm(shP * 0.25 - uDrift*.25);
             float cMask = smoothstep(0.66 - uCloudShadowAmt * 0.42, 0.84, cn);
             cloudShadow = 1.0 - cMask * uCloudShadowAmt * 0.46 * uDaylight;
           }
@@ -750,7 +790,14 @@ export class GlacierScene {
             diffuseColor.rgb = max(vec3(0.008), diffuseColor.rgb * mix(microShade, rockDetailMod * ridgeAccent, rockMask));
 
             // Crisp glacial ice crevasses & ogive bands + snow texture balance
-            float iceCrev = smoothstep(0.12, 0.36, abs(sin(vObjPos.x * 24.0 - vObjPos.z * 28.0 + fbm2(vObjPos.xz * 7.5) * 3.4)));
+            vec2 flowUV=vec2(dot(vObjPos.xz,vec2(.61,-.79)),dot(vObjPos.xz,vec2(.79,.61)));
+            float iceCrev=smoothstep(.018,.081,abs(fbm2(flowUV*vec2(19.,5.)+vnoise(flowUV*3.))-.44));
+            vec3 weights=pow(abs(normalize(cross(dFdx(vObjPos),dFdy(vObjPos)))),vec3(4.));
+            weights/=max(.0001,dot(weights,vec3(1.)));
+            vec3 crag=vec3(fbm2(vObjPos.zy*vec2(16.,68.)),screeDetail,fbm2(vObjPos.xy*vec2(14.,75.)));
+            float nearWeight=1.-smoothstep(.8,5.,distance(vObjPos,cameraPosition));
+            diffuseColor.rgb*=1.+nearWeight*rockMask*.54*(dot(crag,weights)-.5);
+            diffuseColor.rgb*=1.+nearWeight*isIce*(vnoise(flowUV*vec2(80.,29.))-.5)*.18;
             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.88, 0.93, 0.99), isSnow * 0.36);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * mix(vec3(0.68, 0.84, 0.98), vec3(0.96, 1.01, 1.06), iceCrev), isIce * 0.46);
 
@@ -782,11 +829,8 @@ export class GlacierScene {
             // Apply moving cloud shadows across terrain
             diffuseColor.rgb *= cloudShadow;
           } else if (uMode < 1.5) {
-            // Mode 1: Cumulative FireWork carbon deposition (EC+POM+SOM, mg m-2)
-            float luma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 hm = depHeatmap(clamp(localDepNorm * 0.95, 0.0, 1.0));
-            vec3 rockBase = diffuseColor.rgb * 0.35;
-            diffuseColor.rgb = mix(rockBase, hm * (0.65 + 0.55 * sqrt(max(luma, 0.01))), mix(0.28, 0.94, isCryo));
+            // Regional scalar only. No reconstruction at satellite resolution.
+            diffuseColor.rgb = vec3(0.15);
           } else if (uMode < 2.5) {
             // Mode 2: Glacier / Snow / Lake classification (NDSI + albedo)
             vec3 rockCol = mix(vec3(0.030, 0.036, 0.040), vec3(0.160, 0.125, 0.095), clamp(visAlb * 3.0, 0.0, 1.0));
@@ -837,7 +881,7 @@ export class GlacierScene {
           if (uMode < 0.5 || uMode > 2.5) {
             float camD = length(vObjPos - cameraPosition);
             float bumpDistFade = 1.0 - smoothstep(7.0, 24.0, camD);
-            float eps = 0.015;
+            float eps = mix(.002,.015,smoothstep(.2,4.,camD));
             float h0 = terrainMicroHeight(vObjPos.xz, elevM, isCryo, isSnow, isIce, freshSnow, isLake);
             float hX = terrainMicroHeight(vObjPos.xz + vec2(eps, 0.0), elevM, isCryo, isSnow, isIce, freshSnow, isLake);
             float hZ = terrainMicroHeight(vObjPos.xz + vec2(0.0, eps), elevM, isCryo, isSnow, isIce, freshSnow, isLake);
@@ -898,7 +942,7 @@ export class GlacierScene {
         .replace(
           "#include <tonemapping_fragment>",
           `// Unified Linear-Space Physical Rayleigh Aerial Perspective + 8-Step True 3D Volumetric Ray-Marched Wildfire Smoke!
-          // ZERO flat sheets, ZERO popping — continuous 3D animated valley plumes wrapping around every cliff & glacier ridge!
+
           if (uMode < 0.5) {
             vec3 rayVec = vObjPos - cameraPosition;
             float rayLen = length(rayVec);
@@ -912,7 +956,7 @@ export class GlacierScene {
             vec3 rayleighCol = mix(vec3(0.006, 0.012, 0.028), rayleighDay, uDaylight);
             gl_FragColor.rgb = mix(gl_FragColor.rgb, rayleighCol, rayleighT);
 
-            // 2. True 8-Step 3D Volumetric Ray-Marched Wildfire Smoke (calibrated directly against real Columbia Icefield webcam!)
+
             // Moderate smoke = luminous milky pearlescent silver-cream veil; heavy plume (>0.55) = warm golden-amber copper!
             if (uSmokeHaze > 0.015) {
               float yTop = 2.95 * uExag;
@@ -950,12 +994,12 @@ export class GlacierScene {
 
                 float trans = 1.0;
                 vec3 accumLight = vec3(0.0);
-                vec2 windDrift = uWindDir * uTime * 0.042;
+                vec2 windDrift = uDrift*.24;
                 for (int i = 0; i < 8; i++) {
                   float t = tEnter + (float(i) + 0.5) * stepLen;
                   vec3 p = cameraPosition + rayDir * t;
                   float hAbove = max(0.0, p.y - 0.04 * uExag);
-                  float strat = exp(-hAbove / H);
+                  float strat = density(p);
                   vec2 nUv = p.xz * 0.24 - windDrift + vec2(p.y * 0.34, -p.y * 0.26);
                   float wisp = 0.68 + 0.50 * fbm2(nUv);
                   float sigma = extBase * strat * wisp;
@@ -970,8 +1014,14 @@ export class GlacierScene {
                 gl_FragColor.rgb = gl_FragColor.rgb * blendTrans + accumLight * fadeIn;
               }
             }
+            gl_FragColor.rgb=valley(gl_FragColor.rgb,vObjPos);
           }
-          #include <tonemapping_fragment>`
+          #include <tonemapping_fragment>
+          if (uMode > .5 && uMode < 1.5){
+            vec3 base = vec3(.030,.054,.075) * (.6 + .4*vSlopeUp);
+            gl_FragColor.rgb = mix(base, depHeatmap(uDepCumFrac), smoothstep(.3,.46,ndsi)*(1.-isLake));
+          }
+          if(uMode>1.5 && uMode<2.5)gl_FragColor.rgb=diffuseColor.rgb;`
         );
     };
 
@@ -1084,6 +1134,8 @@ export class GlacierScene {
     this.ringGeo = geo;
 
     this.ringUniforms = {
+      uDrift:{value:this.drift}, uMist:{value:0}, uProfile:{value:0},
+      uLocalDem:{value:this.demTex}, uLocalRange:{value:this.zRangeKm},
       uRingAoTex: { value: this.ringAoTex },
       uSunDir: { value: this._sunDir.clone() },
       uTime: { value: 0.0 },
@@ -1155,6 +1207,36 @@ export class GlacierScene {
           return 0.65 * vnoise(p) + 0.35 * vnoise(p * 2.13 + vec2(5.7, 9.2));
         }
 
+          uniform vec2 uDrift;
+          uniform float uMist, uProfile, uLocalRange;
+          uniform sampler2D uLocalDem;
+          float groundLevel(vec2 p){
+            float border=1.-smoothstep(5.15,5.5,max(abs(p.x),abs(p.y)));
+            return texture2D(uLocalDem,clamp(.5+p/11.,0.,1.)).r*uLocalRange*border;
+          }
+          float density(vec3 p){
+            float height=p.y/uExag;
+            float agl=max(0.,height-groundLevel(p.xz));
+            if(uProfile>1.5)return .52;
+            if(uProfile>.5)return exp(-pow(abs(height-1.65)/.58,2.));
+            return exp(-agl/.75-height*.30);
+          }
+          vec3 valley(vec3 rgb,vec3 endPt){
+            if(uMist<.001)return rgb;
+            vec3 ray=endPt-cameraPosition;
+            float depth=0.;
+            for(int j=0;j<8;j++){
+              vec3 p=cameraPosition+ray*((float(j)+.5)/8.);
+              float h=p.y/uExag;
+              float agl=max(0.,h-groundLevel(p.xz));
+              float cells=vnoise(p.xz*.73-uDrift*.31+vec2(h*.25));
+              float ceiling=smoothstep(.06,1.15,h+cells*.33);
+              depth+=exp(-agl*.68)*(.42+ceiling)*(.6+.72*cells);
+            }
+            float tr=exp(-depth*length(ray)*uMist/8.);
+            vec3 light=mix(vec3(.008,.014,.025),vec3(.57,.63,.69),uDaylight);
+            return mix(light,rgb,tr);
+          }
         void main() {
           if (uRingAlpha < 0.02) discard;
           float inBox = max(abs(vWorldPos.x), abs(vWorldPos.z));
@@ -1196,7 +1278,7 @@ export class GlacierScene {
           float cloudSh = 1.0;
           if (uCloudShadowAmt > 0.08 && uDaylight > 0.08) {
             vec2 shP = vWorldPos.xz + sDir.xz * ((3.5 - vWorldPos.y) / max(sDir.y, 0.24));
-            float cn = fbm(shP * 0.25 - uWindDir * uTime * 0.062);
+            float cn = fbm(shP * 0.25 - uDrift*.25);
             cloudSh = 1.0 - smoothstep(0.66 - uCloudShadowAmt * 0.42, 0.84, cn) * uCloudShadowAmt * 0.45 * uDaylight;
           }
           float aoWeight = mix(0.45, 1.06, pow(clamp(svfAo, 0.0, 1.0), 1.15));
@@ -1249,12 +1331,12 @@ export class GlacierScene {
 
               float trans = 1.0;
               vec3 accumLight = vec3(0.0);
-              vec2 windDrift = uWindDir * uTime * 0.042;
+              vec2 windDrift = uDrift*.24;
               for (int i = 0; i < 8; i++) {
                 float t = tEnter + (float(i) + 0.5) * stepLen;
                 vec3 p = cameraPosition + rayDir * t;
                 float hAbove = max(0.0, p.y - 0.04 * uExag);
-                float strat = exp(-hAbove / H);
+                float strat = density(p);
                 vec2 nUv = p.xz * 0.24 - windDrift + vec2(p.y * 0.34, -p.y * 0.26);
                 float wisp = 0.68 + 0.50 * fbm2(nUv);
                 float sigma = extBase * strat * wisp;
@@ -1270,7 +1352,7 @@ export class GlacierScene {
             }
           }
 
-          gl_FragColor = vec4(col, outerFade * uRingAlpha);
+          gl_FragColor = vec4(valley(col,vWorldPos), outerFade * uRingAlpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -1289,6 +1371,7 @@ export class GlacierScene {
     // with soft DEM terrain-intersection fade (wrapping naturally around peaks!) & golden sunset rim lighting!
     this.cloudGroup = new THREE.Group();
     this.cloudUniforms = {
+      uDrift:{value:this.drift},
       uTime: { value: 0.0 },
       uCloudCover: { value: 0.4 },
       uCloudLow: { value: 0.3 },
@@ -1325,31 +1408,31 @@ export class GlacierScene {
       const idxInLayer = isMid > 0.5 ? (c - 8) : c;
       const layerN = 8;
       const ring = Math.sqrt((idxInLayer + 0.45) / layerN);
-      const ang = idxInLayer * 2.3999632 + (isMid * 1.1) + (Math.random() - 0.5) * 0.4;
+      const ang = idxInLayer * 2.3999632 + (isMid * 1.1) + (this.random() - 0.5) * 0.4;
       const spread = isMid > 0.5 ? 0.68 : 0.54;
       const cx = Math.cos(ang) * ring * this.sizeX * spread;
       const cz = Math.sin(ang) * ring * this.sizeY * spread;
-      const cy = isMid > 0.5 ? (3.55 + Math.random() * 0.85) : (0.60 + Math.random() * 0.85);
+      const cy = isMid > 0.5 ? (3.55 + this.random() * 0.85) : (0.60 + this.random() * 0.85);
       const cRank = (idxInLayer + 0.5) / layerN;
-      const cDrift = 0.78 + Math.random() * 0.42;
+      const cDrift = 0.78 + this.random() * 0.42;
 
       for (let l = 0; l < LOBES_PER; l++) {
         const i = c * LOBES_PER + l;
         const isCore = l === 0;
-        const lAng = (l / (LOBES_PER - 1)) * Math.PI * 2.0 + Math.random() * 0.6;
-        const lRad = isCore ? 0.0 : (0.75 + Math.random() * 1.15) * (isMid > 0.5 ? 1.25 : 0.92);
+        const lAng = (l / (LOBES_PER - 1)) * Math.PI * 2.0 + this.random() * 0.6;
+        const lRad = isCore ? 0.0 : (0.75 + this.random() * 1.15) * (isMid > 0.5 ? 1.25 : 0.92);
         aOrigin[i * 3 + 0] = cx + Math.cos(lAng) * lRad;
-        aOrigin[i * 3 + 1] = cy + (isCore ? 0.28 : (Math.random() - 0.42) * 0.38);
+        aOrigin[i * 3 + 1] = cy + (isCore ? 0.28 : (this.random() - 0.42) * 0.38);
         aOrigin[i * 3 + 2] = cz + Math.sin(lAng) * lRad;
 
-        const wBase = isMid > 0.5 ? (isCore ? 5.2 : 3.4 + Math.random() * 2.2) : (isCore ? 3.8 : 2.3 + Math.random() * 1.7);
-        const hBase = isMid > 0.5 ? (isCore ? 2.0 : 1.3 + Math.random() * 0.7) : (isCore ? 1.75 : 1.1 + Math.random() * 0.65);
+        const wBase = isMid > 0.5 ? (isCore ? 5.2 : 3.4 + this.random() * 2.2) : (isCore ? 3.8 : 2.3 + this.random() * 1.7);
+        const hBase = isMid > 0.5 ? (isCore ? 2.0 : 1.3 + this.random() * 0.7) : (isCore ? 1.75 : 1.1 + this.random() * 0.65);
         aCloudAttr[i * 4 + 0] = wBase;
         aCloudAttr[i * 4 + 1] = hBase;
         aCloudAttr[i * 4 + 2] = Math.max(0.04, Math.min(0.98, cRank + (l - 2.5) * 0.025));
         aCloudAttr[i * 4 + 3] = isMid;
 
-        aSeed[i * 2 + 0] = Math.random() * 53.0;
+        aSeed[i * 2 + 0] = this.random() * 53.0;
         aSeed[i * 2 + 1] = cDrift;
       }
     }
@@ -1366,6 +1449,7 @@ export class GlacierScene {
       vertexShader: `
         attribute vec3 aOrigin;
         attribute vec4 aCloudAttr;
+        uniform vec2 uDrift;
         attribute vec2 aSeed;
         uniform float uTime;
         uniform float uCloudLow;
@@ -1401,7 +1485,7 @@ export class GlacierScene {
           }
 
           float domain = isMid > 0.5 ? 18.0 : 14.5;
-          vec2 drift = uWindDir * uTime * (0.09 + 0.03 * uWindSpeed) * aSeed.y * (isMid > 0.5 ? 1.25 : 0.85);
+          vec2 drift = uDrift * aSeed.y * (isMid > .5 ? 1.25 : .85);
           vec2 cxz = mod(aOrigin.xz + drift + domain * 0.5, domain) - domain * 0.5;
 
           vec2 demUv = clamp(cxz / uSizeXZ + 0.5, 0.002, 0.998);
@@ -1515,7 +1599,7 @@ export class GlacierScene {
 
   _buildPrecipVolume() {
     // 32 camera-facing (Y-cylindrical billboarded) volumetric virga / rain-shaft & snow-squall curtains!
-    // ZERO flat intersecting X-planes: always face the camera smoothly, emerge from the storm cloud deck,
+
     // and terminate cleanly at the exact DEM terrain surface (uDemTex)!
     const COUNT = 32;
     const baseQuad = new THREE.PlaneGeometry(1, 1, 1, 1);
@@ -1529,14 +1613,14 @@ export class GlacierScene {
     for (let i = 0; i < COUNT; i++) {
       // Stratified organic coverage over the Athabasca massif & glacier valley
       const ring = Math.sqrt((i + 0.5) / COUNT);
-      const ang = i * 2.3999632 + (Math.random() - 0.5) * 0.35; // golden-angle spiral
+      const ang = i * 2.3999632 + (this.random() - 0.5) * 0.35; // golden-angle spiral
       offsets[i * 3 + 0] = Math.cos(ang) * ring * this.sizeX * 0.44;
       offsets[i * 3 + 1] = 0.0;
       offsets[i * 3 + 2] = Math.sin(ang) * ring * this.sizeY * 0.44;
-      params[i * 4 + 0] = 2.6 + Math.random() * 2.2; // wide soft shaft width
-      params[i * 4 + 1] = Math.random() * 19.3;
-      params[i * 4 + 2] = 0.75 + Math.random() * 0.55;
-      params[i * 4 + 3] = Math.random();
+      params[i * 4 + 0] = 2.6 + this.random() * 2.2; // wide soft shaft width
+      params[i * 4 + 1] = this.random() * 19.3;
+      params[i * 4 + 2] = 0.75 + this.random() * 0.55;
+      params[i * 4 + 3] = this.random();
     }
     geo.setAttribute("aOffset", new THREE.InstancedBufferAttribute(offsets, 3));
     geo.setAttribute("aParam", new THREE.InstancedBufferAttribute(params, 4));
@@ -1684,150 +1768,58 @@ export class GlacierScene {
     this.scene.add(this.virgaMesh);
   }
 
-  _buildValleyMistAndSpindrift() {
-    // 3 terrain-draped low-altitude atmospheric layers:
-    // - Below Jennings line during rain: soft valley rain-mist / low scud clinging to the ice & moraines
-    // - Above Jennings line during snow: fast wind-whipped alpine spindrift (poudrerie) over ridges!
-    this.mistGroup = new THREE.Group();
-    this.mistUniforms = {
-      uTime: { value: 0.0 },
-      uIntensity: { value: 0.0 },
-      uSunPower: { value: 0.5 },
-      uWindDir: { value: new THREE.Vector2(0.85, -0.52) },
-      uWindSpeed: { value: 5.0 },
-      uRainSnowM: { value: this.state.rainSnowM },
-      uZMinM: { value: this.meta.zMinM },
-      uExag: { value: this.state.exag },
-    };
-
-    const S = 64;
-    const basePos = new Float32Array(S * S * 3);
-    const baseDem = new Float32Array(S * S);
-    const uvs = new Float32Array(S * S * 2);
-    for (let r = 0; r < S; r++) {
-      const v = r / (S - 1), z = (v - 0.5) * this.sizeY * 0.98;
-      for (let c = 0; c < S; c++) {
-        const u = c / (S - 1), x = (u - 0.5) * this.sizeX * 0.98;
-        const idx = r * S + c;
-        basePos[idx * 3 + 0] = x; basePos[idx * 3 + 1] = 0; basePos[idx * 3 + 2] = z;
-        baseDem[idx] = this._sampleDemXZ(x, z);
-        uvs[idx * 2 + 0] = u; uvs[idx * 2 + 1] = v;
-      }
+  _dayArc(date,offset) {
+    const pts=[];
+    for(let i=0;i<=144;i++){
+      const v=sun(date,i/6,offset);
+      if (v.y>0) pts.push(new THREE.Vector3(v.x*7.4,.55+v.y*7.4,v.z*7.4));
     }
-    const idxArr = [];
-    for (let r = 0; r < S - 1; r++) {
-      for (let c = 0; c < S - 1; c++) {
-        const a = r * S + c, b = a + 1, cc = a + S, d = cc + 1;
-        idxArr.push(a, cc, d, a, d, b);
-      }
+    return pts;
+  }
+
+  setQuality(level) {
+    const ratio = level==="economy" ? 1 : level==="high" ? 2 : 1.5;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio||1, ratio));
+    const size = level==="high" ? 4096 : level==="economy" ? 1024 : 2048;
+    const shadow=this.sunLight.shadow;
+    if(shadow.mapSize.width!==size) {
+      shadow.map?.dispose(); shadow.map=null;
+      shadow.mapSize.setScalar(Math.min(size,this.renderer.capabilities.maxTextureSize));
     }
-    const sharedGeo = new THREE.BufferGeometry();
-    sharedGeo.setAttribute("position", new THREE.BufferAttribute(basePos, 3));
-    sharedGeo.setAttribute("aDemY0", new THREE.BufferAttribute(baseDem, 1));
-    sharedGeo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-    sharedGeo.setIndex(idxArr);
+    this.resize();
+  }
 
-    const strata = [
-      { heightAbove: 0.08, alpha: 0.24, scale: 3.6, speed: 0.28, seed: 2.1 },
-      { heightAbove: 0.22, alpha: 0.20, scale: 2.8, speed: 0.36, seed: 6.4 },
-      { heightAbove: 0.42, alpha: 0.16, scale: 2.2, speed: 0.44, seed: 11.7 },
-    ];
+  setSplit(kind, fraction=.5) {
+    this.split=kind ? {kind,fraction:clamp(fraction)} : null;
+  }
 
-    strata.forEach((cfg) => {
-      const mat = new THREE.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        uniforms: {
-          ...this.mistUniforms,
-          uHeightAbove: { value: cfg.heightAbove },
-          uLayerAlpha: { value: cfg.alpha },
-          uScale: { value: cfg.scale },
-          uSpeed: { value: cfg.speed },
-          uSeed: { value: cfg.seed },
-        },
-        vertexShader: `
-          attribute float aDemY0;
-          uniform float uExag;
-          uniform float uHeightAbove;
-          varying vec2 vUv;
-          varying vec3 vWorldPos;
-          varying float vElevM;
-          uniform float uZMinM;
-          void main() {
-            vUv = uv;
-            vec3 pos = position;
-            pos.y = aDemY0 * uExag + uHeightAbove;
-            vElevM = uZMinM + aDemY0 * 1000.0;
-            vec4 wp = modelMatrix * vec4(pos, 1.0);
-            vWorldPos = wp.xyz;
-            gl_Position = projectionMatrix * viewMatrix * wp;
-          }
-        `,
-        fragmentShader: `
-          precision highp float;
-          uniform float uTime;
-          uniform float uIntensity;
-          uniform float uSunPower;
-          uniform vec2 uWindDir;
-          uniform float uWindSpeed;
-          uniform float uRainSnowM;
-          uniform float uLayerAlpha;
-          uniform float uScale;
-          uniform float uSpeed;
-          uniform float uSeed;
-          varying vec2 vUv;
-          varying vec3 vWorldPos;
-          varying float vElevM;
-
-          float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          float noise(vec2 p) {
-            vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-          }
-          float fbm(vec2 p) {
-            float v = 0.0, a = 0.5;
-            for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + vec2(7.1, 3.9); a *= 0.5; }
-            return v;
-          }
-          void main() {
-            if (uIntensity < 0.03) discard;
-            float camDist = length(vWorldPos - cameraPosition);
-            float nearFade = smoothstep(0.35, 1.45, camDist);
-            vec2 c = vUv * 2.0 - 1.0;
-            float edge = 1.0 - smoothstep(0.45, 0.96, max(abs(c.x), abs(c.y)) * 0.55 + length(c) * 0.55);
-
-            float isSnowZone = smoothstep(uRainSnowM - 100.0, uRainSnowM + 140.0, vElevM);
-            // Stretch snow spindrift along wind direction; keep rain mist softly pooled in valley
-            vec2 wPerp = vec2(-uWindDir.y, uWindDir.x);
-            vec2 uvWind = vec2(dot(vUv, uWindDir), dot(vUv, wPerp));
-            vec2 drift = vec2(uTime * uSpeed * (0.55 + 0.16 * uWindSpeed), 0.0);
-
-            vec2 qRain = vUv * uScale - uWindDir * uTime * uSpeed * 0.45 + vec2(uSeed);
-            float rainMist = smoothstep(0.36, 0.80, fbm(qRain));
-
-            vec2 qSpin = vec2(uvWind.x * uScale * 0.85 - drift.x * 1.4, uvWind.y * uScale * 2.4) + vec2(uSeed);
-            float spindrift = smoothstep(0.34, 0.78, fbm(qSpin));
-
-            float n = mix(rainMist * 0.78, spindrift * 1.15, isSnowZone);
-            float alpha = n * edge * nearFade * clamp(uIntensity * 0.85, 0.0, 1.0) * uLayerAlpha;
-            if (alpha < 0.004) discard;
-
-            vec3 mistCol = mix(vec3(0.40, 0.48, 0.57), vec3(0.72, 0.79, 0.86), 0.25 + 0.55 * uSunPower);
-            vec3 spinCol = mix(vec3(0.68, 0.74, 0.82), vec3(0.94, 0.97, 1.00), 0.35 + 0.60 * uSunPower);
-            gl_FragColor = vec4(mix(mistCol, spinCol, isSnowZone), alpha);
-          }
-        `,
-      });
-      this.mistGroup.add(new THREE.Mesh(sharedGeo, mat));
-    });
-    this.scene.add(this.mistGroup);
+  _paint() {
+    const r=this.renderer, view=this.view==="top"?this.mapCamera:this.camera;
+    const draw=()=>r.render(this.scene,view);
+    if(!this.split || this.state.mode!==0) {draw();return;}
+    // Two sub-views of the SAME frame. State restored even on a lost context.
+    const {kind,fraction}=this.split;
+    const w=Math.round(this.width*fraction);
+    r.setScissorTest(true);
+    try {
+      this.omit=kind;
+      this._syncSurfaceUniforms();
+      if(kind==="smoke")this._updateSolarAndAtmosphere();
+      r.setScissor(0,0,w,this.height);
+      draw();
+    } finally {
+      this.omit=null;
+      this._syncSurfaceUniforms();
+      if(kind==="smoke")this._updateSolarAndAtmosphere();
+      r.setScissorTest(false);
+    }
+    r.setScissorTest(true);
+    try{ r.setScissor(w,0,this.width-w,this.height); draw(); }
+    finally{ r.setScissorTest(false); }
   }
 
   _buildRealisticNearRain() {
-    // 6,000 instanced, velocity-aligned, camera-billboarded translucent raindrop streaks!
-    // ONLY visible when zoomed close / immersed ("Sur le glacier", uImmersion > 0) — ZERO giant 400 m sticks in Bloc 3D!
-    const COUNT = 6000;
+    const COUNT = 2600;
     const quad = new THREE.PlaneGeometry(1, 1, 1, 1);
     const geo = new THREE.InstancedBufferGeometry();
     geo.index = quad.index;
@@ -1837,13 +1829,13 @@ export class GlacierScene {
     const aBoxPos = new Float32Array(COUNT * 3);
     const aSeed = new Float32Array(COUNT * 4); // [activeThreshold, speed, lengthMul, widthMul]
     for (let i = 0; i < COUNT; i++) {
-      aBoxPos[i * 3 + 0] = (Math.random() - 0.5) * 3.4;
-      aBoxPos[i * 3 + 1] = Math.random();
-      aBoxPos[i * 3 + 2] = (Math.random() - 0.5) * 3.4;
-      aSeed[i * 4 + 0] = Math.random();
-      aSeed[i * 4 + 1] = 0.78 + Math.random() * 0.62;
-      aSeed[i * 4 + 2] = 0.65 + Math.random() * 0.90;
-      aSeed[i * 4 + 3] = 0.65 + Math.random() * 0.75;
+      aBoxPos[i * 3 + 0] = (this.random() - 0.5) * 3.4;
+      aBoxPos[i * 3 + 1] = this.random();
+      aBoxPos[i * 3 + 2] = (this.random() - 0.5) * 3.4;
+      aSeed[i * 4 + 0] = this.random();
+      aSeed[i * 4 + 1] = 0.78 + this.random() * 0.62;
+      aSeed[i * 4 + 2] = 0.65 + this.random() * 0.90;
+      aSeed[i * 4 + 3] = 0.65 + this.random() * 0.75;
     }
     geo.setAttribute("aBoxPos", new THREE.InstancedBufferAttribute(aBoxPos, 3));
     geo.setAttribute("aSeed", new THREE.InstancedBufferAttribute(aSeed, 4));
@@ -1898,10 +1890,12 @@ export class GlacierScene {
           }
 
           // Swift realistic terminal velocity of alpine rain streaks!
-          float boxW = 3.4;
-          float boxH = 2.0;
-          float t = fract(aBoxPos.y + uTime * (2.9 + 1.5 * aSeed.y));
-          vec2 drift = uWindDir * uTime * (0.55 + 0.18 * uWindSpeed);
+          // Box is 48 m across. Visual streak length follows a 1/48 second exposure.
+          float boxW = 0.048;
+          float boxH = 0.038;
+          float velocity = 0.006 * aSeed.y;
+          float t = fract(aBoxPos.y + uTime * velocity/boxH);
+          vec2 drift = uWindDir * uTime * 0.001 * uWindSpeed;
           float wx = mod(aBoxPos.x + drift.x - uCamFocus.x + boxW * 0.5, boxW) - boxW * 0.5 + uCamFocus.x;
           float wz = mod(aBoxPos.z + drift.y - uCamFocus.z + boxW * 0.5, boxW) - boxW * 0.5 + uCamFocus.z;
           float wy = uCamFocus.y + (0.62 - t) * boxH;
@@ -1910,23 +1904,23 @@ export class GlacierScene {
           // Sample exact terrain height -> rain stops strictly at the glacier surface!
           vec2 demUv = clamp(center.xz / uSizeXZ + 0.5, 0.002, 0.998);
           float groundY = texture2D(uDemTex, demUv).r * uZRangeKm * uExag;
-          float aboveGround = smoothstep(0.0, 0.06, center.y - groundY);
+          float aboveGround = smoothstep(0.,.001,center.y-groundY);
 
           // Rain strictly below Jennings rain-snow elevation
           float ptElevM = uZMinM + (center.y / max(uExag, 0.1)) * 1000.0;
           float rainZone = 1.0 - smoothstep(uRainSnowM - 70.0, uRainSnowM + 110.0, ptElevM);
 
           float camDist = length(center - cameraPosition);
-          float distFade = smoothstep(0.14, 0.42, camDist) * (1.0 - smoothstep(1.9, 3.0, camDist));
+          float distFade = smoothstep(.002,.006,camDist)*(1.-smoothstep(.017,.035,camDist));
           float fadeV = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.92, 1.0, t));
 
           // Velocity-aligned rain streak billboarded smoothly toward camera
-          vec3 velDir = normalize(vec3(uWindDir.x * (0.045 * uWindSpeed), -1.0, uWindDir.y * (0.045 * uWindSpeed)));
+          vec3 velDir = normalize(vec3(uWindDir.x * (0.16 * uWindSpeed), -1.0, uWindDir.y * (0.16 * uWindSpeed)));
           vec3 viewVec = normalize(cameraPosition - center);
           vec3 side = normalize(cross(velDir, viewVec));
 
-          float streakLen = (0.055 + 0.055 * aSeed.z) * (0.85 + 0.25 * clamp(uIntensity, 0.0, 1.2));
-          float streakW = (0.0022 + 0.0018 * aSeed.w) * (0.7 + 0.4 * camDist);
+          float streakLen = min(velocity/48.0, .022*camDist);
+          float streakW = max(0.000012 * aSeed.w, camDist * .00085);
 
           vec3 worldPos = center + side * (position.x * streakW) - velDir * (position.y * streakLen);
 
@@ -1943,10 +1937,10 @@ export class GlacierScene {
         void main() {
           if (vAlpha < 0.005) discard;
           // Smooth Gaussian cross-section across streak width + crisp droplet head tapering softly up the tail!
-          float across = exp(-pow((vUv.x - 0.5) * 3.4, 2.0));
+          float across = exp(-pow(abs(vUv.x - 0.5) * 3.4, 2.0));
           float along = smoothstep(0.0, 0.18, vUv.y) * (1.0 - smoothstep(0.08, 1.0, vUv.y));
           float headGlint = (1.0 - smoothstep(0.06, 0.35, vUv.y)) * 0.45;
-          float a = across * (along + headGlint) * vAlpha;
+          float a = across * (along + headGlint) * vAlpha * (.26+.6*uSunPower);
           if (a < 0.004) discard;
           vec3 col = mix(vec3(0.64, 0.76, 0.88), vec3(0.92, 0.96, 1.0), 0.30 + 0.65 * uSunPower);
           gl_FragColor = vec4(col, a);
@@ -2042,15 +2036,15 @@ export class GlacierScene {
 
     for (let i = 0; i < TOTAL; i++) {
       const isNear = i < NEAR ? 1.0 : 0.0;
-      pos[i * 3 + 0] = isNear ? (Math.random() - 0.5) * 4.0 : (Math.random() - 0.5) * this.sizeX * 0.90;
-      pos[i * 3 + 1] = Math.random();
-      pos[i * 3 + 2] = isNear ? (Math.random() - 0.5) * 4.0 : (Math.random() - 0.5) * this.sizeY * 0.90;
-      seed[i * 4 + 0] = Math.random();
-      seed[i * 4 + 1] = 0.45 + Math.random() * 0.85;
+      pos[i * 3 + 0] = isNear ? (this.random() - 0.5) * 4.0 : (this.random() - 0.5) * this.sizeX * 0.90;
+      pos[i * 3 + 1] = this.random();
+      pos[i * 3 + 2] = isNear ? (this.random() - 0.5) * 4.0 : (this.random() - 0.5) * this.sizeY * 0.90;
+      seed[i * 4 + 0] = this.random();
+      seed[i * 4 + 1] = 0.45 + this.random() * 0.85;
       // Skewed natural flake distribution: mostly delicate small grains, occasional larger close bokeh flake
-      seed[i * 4 + 2] = 0.45 + Math.pow(Math.random(), 2.2) * 1.45;
+      seed[i * 4 + 2] = 0.45 + Math.pow(this.random(), 2.2) * 1.45;
       seed[i * 4 + 3] = isNear;
-      variant[i] = Math.floor(Math.random() * 4) + Math.random() * 0.99;
+      variant[i] = Math.floor(this.random() * 4) + this.random() * 0.99;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -2166,7 +2160,7 @@ export class GlacierScene {
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mv;
 
-          // Strictly realistic physical scaling — NO giant 22px floating balls from afar!
+
           float rawSz = isNear > 0.5
             ? (3.2 * aSeed.z * uPixelRatio) * (2.2 / max(-mv.z, 0.45))
             : (2.2 * aSeed.z * uPixelRatio) * (5.5 / max(-mv.z, 1.8));
@@ -2207,14 +2201,15 @@ export class GlacierScene {
   }
 
   _initCameraPresets() {
-    // Exact Athabasca Glacier tongue AWS immersion height (~2,180 m -> ~0.31 km above 1,867 m min)
+
     const awsY0 = this._sampleDemXZ(1.15, -1.45);
-    // Exact Skaping Columbia Icefield Discovery Centre overlook (aimed SW over Lac Sunwapta -> Athabasca tongue -> Andromeda / Snow Dome!)
+
     const webY0 = this._sampleDemXZ(2.82, -3.45);
     this.presets = {
       block:     { pos: new THREE.Vector3(9.4, 8.5, -10.3),  target: new THREE.Vector3(0.0, 0.55, 0.15),  fov: 38 },
-      webcam:    { pos: new THREE.Vector3(2.82, webY0 * 1.3 + 0.16, -3.45), target: new THREE.Vector3(0.85, webY0 * 1.3 + 0.54, -0.25), fov: 54 },
-      onglacier: { pos: new THREE.Vector3(1.15, awsY0 * 1.3 + 0.22, -1.45), target: new THREE.Vector3(-1.35, awsY0 * 1.3 + 0.72, 1.25), fov: 50 },
+      webcam:    { pos: new THREE.Vector3(2.82, webY0 * this.state.exag + .012, -3.45), target: new THREE.Vector3(.85,webY0*this.state.exag+.26,-.25), fov: 49 },
+      onglacier: { pos: new THREE.Vector3(1.15, awsY0*this.state.exag+.035,-1.45), target: new THREE.Vector3(-1.35,awsY0*this.state.exag+.53,1.25), fov: 50 },
+      field: { pos:new THREE.Vector3(1.15,awsY0*this.state.exag+.0017,-1.45), target:new THREE.Vector3(-.35,awsY0*this.state.exag+.32,.3), fov:61 },
       flyover:   { pos: new THREE.Vector3(3.6, 2.35, -5.2),  target: new THREE.Vector3(-0.6, 1.05, 0.8),  fov: 44 },
       plateau:   { pos: new THREE.Vector3(-8.2, 7.6, 8.8),   target: new THREE.Vector3(-0.6, 1.05, 0.2),  fov: 38 },
       top:       { pos: new THREE.Vector3(0.05, 17.5, -0.8), target: new THREE.Vector3(0.0, 0.4, 0.0),    fov: 38 },
@@ -2239,7 +2234,7 @@ export class GlacierScene {
     this.terrainUniforms.uExag.value = exag;
     this.cloudUniforms.uExag.value = exag;
     this.virgaUniforms.uExag.value = exag;
-    this.mistUniforms.uExag.value = exag;
+
     this.rainUniforms.uExag.value = exag;
     this.snowUniforms.uExag.value = exag;
     if (this.ringGeo) {
@@ -2251,14 +2246,8 @@ export class GlacierScene {
       this.ringUniforms.uExag.value = exag;
     }
     this._syncCloudCeiling();
-
-    // Keep on-glacier & webcam camera preset heights synced with new relief exaggeration
-    const awsY0 = this._sampleDemXZ(1.15, -1.45);
-    this.presets.onglacier.pos.y = awsY0 * exag + 0.22;
-    this.presets.onglacier.target.y = awsY0 * exag + 0.72;
-    const webY0 = this._sampleDemXZ(2.82, -3.45);
-    this.presets.webcam.pos.y = webY0 * exag + 0.16;
-    this.presets.webcam.target.y = webY0 * exag + 0.54;
+    this._initCameraPresets();
+    if(["field","webcam","onglacier"].includes(this.view))this.flyTo(this.view,true);
   }
 
   _syncCloudCeiling() {
@@ -2290,21 +2279,17 @@ export class GlacierScene {
   setShowPrecip(on) {
     this.state.showPrecip = on;
     this.virgaMesh.visible = on;
-    this.mistGroup.visible = on;
+
     this.rainLines.visible = on;
     this.snowPoints.visible = on;
   }
   setShowIsotherm(on) { this.state.showIsotherm = on; this.terrainUniforms.uShowIsotherm.value = on ? 1.0 : 0.0; }
   setShadows(on) { this.state.shadows = on; this.sunLight.castShadow = on; this.renderer.shadowMap.enabled = on; }
   setBoost(boost) { this.state.boost = boost; this.terrainUniforms.uDepBoost.value = boost; }
-  setCompareClean(clean) {
-    this.state.compareClean = clean;
-    this._syncSurfaceUniforms();
-    this._updateSolarAndAtmosphere();
-  }
+
 
   setMeteorology({
-    hour,
+    hour, date, offset, t, drift, stocks, humidity,
     depCumFrac,
     plumeDensity,
     cloudCover,
@@ -2323,6 +2308,10 @@ export class GlacierScene {
     wetFrac,
     totalDepMgM2,
   }) {
+    Object.assign(this.state,{date,offset,humidity});
+    this.clock=t;
+    this.drift.fromArray(drift);
+    this.bands.fromArray(stocks);
     this.state.hour = hour;
     this.state.depProgress = depCumFrac;
     this.state.plumeDensity = plumeDensity;
@@ -2349,7 +2338,7 @@ export class GlacierScene {
     this.skyUniforms.uWindDir.value.set(wx, wz);
     this.cloudUniforms.uWindDir.value.set(wx, wz);
     this.virgaUniforms.uWindDir.value.set(wx, wz);
-    this.mistUniforms.uWindDir.value.set(wx, wz);
+
     this.rainUniforms.uWindDir.value.set(wx, wz);
     this.snowUniforms.uWindDir.value.set(wx, wz);
 
@@ -2363,9 +2352,9 @@ export class GlacierScene {
     this.virgaUniforms.uWindSpeed.value = windSpeed;
     this.virgaUniforms.uRainSnowM.value = rainSnowM;
 
-    this.mistUniforms.uIntensity.value = pNorm;
-    this.mistUniforms.uWindSpeed.value = windSpeed;
-    this.mistUniforms.uRainSnowM.value = rainSnowM;
+
+
+
 
     this.rainUniforms.uIntensity.value = pNorm;
     this.rainUniforms.uWindSpeed.value = windSpeed;
@@ -2381,10 +2370,15 @@ export class GlacierScene {
   }
 
   _syncSurfaceUniforms() {
-    this.terrainUniforms.uDepCumFrac.value = this.state.compareClean ? 0.0 : this.state.depProgress;
-    this.terrainUniforms.uRainSnowM.value = this.state.rainSnowM;
-    this.terrainUniforms.uSnowLineM.value = this.state.compareClean ? 3600.0 : this.state.snowLineM;
-    this.terrainUniforms.uSnowPackMm.value = this.state.compareClean ? 0.0 : this.state.snowPackMm;
+    const hide=this.omit==="deposit", snowOff=this.omit==="snow";
+    const u=this.terrainUniforms;
+    u.uDepCumFrac.value=hide?0:this.state.depProgress;
+    u.uStock.value.copy(this.bands);
+    if(hide)u.uStock.value.setScalar(0);
+    u.uSnowEnabled.value=snowOff?0:1;
+    u.uRainSnowM.value=this.state.rainSnowM;
+    u.uSnowLineM.value=snowOff?3600:this.state.snowLineM;
+    u.uSnowPackMm.value=snowOff?0:this.state.snowPackMm;
     this.terrainUniforms.uRainIntensity.value = Math.min(1.5, this.state.precipMmH / 2.0);
     if (this.ringUniforms) {
       this.ringUniforms.uSnowLineM.value = this.terrainUniforms.uSnowLineM.value;
@@ -2393,29 +2387,16 @@ export class GlacierScene {
   }
 
   _updateSolarAndAtmosphere() {
-    // True August solar trajectory at 52.2 deg N (sunrise ~06:25, solar noon ~13:30, sunset ~20:35)
-    const h = this.state.hour;
-    const dayPhase = Math.max(-1.15, Math.min(1.15, (h - 13.5) / 7.1));
-    const azDeg = 180 + dayPhase * 110;
-    const rawEl = Math.cos(Math.max(-1, Math.min(1, dayPhase)) * Math.PI * 0.5) * 47.0 - (Math.abs(dayPhase) > 1 ? 8 : 0);
-    const lightEl = Math.max(9.0, rawEl);
-
-    const azR = (azDeg * Math.PI) / 180;
-    const skyElR = (Math.max(-6, rawEl) * Math.PI) / 180;
-    const lightElR = (lightEl * Math.PI) / 180;
-
-    this._sunDir.set(
-      Math.cos(skyElR) * Math.sin(azR),
-      Math.sin(skyElR),
-      -Math.cos(skyElR) * Math.cos(azR)
-    ).normalize();
-
-    const dist = 22.0;
-    this.sunLight.position.set(
-      dist * Math.cos(lightElR) * Math.sin(azR),
-      dist * Math.sin(lightElR),
-      -dist * Math.cos(lightElR) * Math.cos(azR)
-    );
+    const {date="2023-08-18",hour,offset=-6} = this.state;
+    const {x,y,z,el:rawEl}=sun(date,hour,offset);
+    this._sunDir.set(x,y,z);
+    this.sunLight.position.copy(this._sunDir).multiplyScalar(22);
+    if(this.arcDate!==date+offset){
+      this.arcDate=date+offset;
+      this.sunArcLine.geometry.dispose();
+      this.sunArcLine.geometry=new THREE.BufferGeometry().setFromPoints(this._dayArc(date,offset));
+      this.sunArcLine.computeLineDistances();
+    }
     this.cloudUniforms.uSunDir.value.copy(this._sunDir);
     this.skyUniforms.uSunDir.value.copy(this._sunDir);
 
@@ -2423,12 +2404,12 @@ export class GlacierScene {
     const trans = Math.max(0.05, Math.min(1.0, this.state.sunTrans ?? swNorm));
     const dayFactor = Math.max(0.0, Math.min(1.0, (rawEl + 5.0) / 14.0));
     const twilight = Math.max(0.0, 1.0 - Math.abs(rawEl - 3.0) / 10.0) * dayFactor;
-    const smoke = this.state.showSmoke ? this.state.plumeDensity : 0.0;
+    const smoke = this.state.showSmoke && this.omit!=="smoke" ? this.state.plumeDensity : 0.0;
     const cloud = this.state.showClouds ? this.state.cloudCover : 0.0;
 
     this.skyUniforms.uDaylight.value = dayFactor;
     this.skyUniforms.uTwilight.value = twilight;
-    this.skyUniforms.uSmoke.value = this.state.compareClean ? 0.0 : smoke;
+    this.skyUniforms.uSmoke.value = smoke;
     this.skyUniforms.uCloud.value = cloud;
     this.skyUniforms.uCloudMid.value = this.state.showClouds ? this.state.cloudMid : 0.0;
     this.skyUniforms.uCloudHigh.value = this.state.showClouds ? this.state.cloudHigh : 0.0;
@@ -2438,13 +2419,9 @@ export class GlacierScene {
     this.cloudUniforms.uTwilight.value = twilight;
     this.cloudUniforms.uSmoke.value = smoke;
 
-    const arcR = 7.4;
-    const orbEl = (Math.max(1.0, rawEl * 0.82) * Math.PI) / 180;
-    this.sunOrb.position.set(
-      arcR * Math.cos(orbEl) * Math.sin(azR),
-      0.55 + arcR * Math.sin(orbEl) * 0.62,
-      -arcR * Math.cos(orbEl) * Math.cos(azR)
-    );
+    this.sunOrb.position.copy(this._sunDir).multiplyScalar(7.4);
+    this.sunOrb.position.y+=.55;
+    this.sunOrb.visible=rawEl>0;
     this.sunOrbUniforms.uSunTrans.value = trans;
     this.sunOrbUniforms.uSmoke.value = smoke;
     this.sunOrbUniforms.uCloud.value = cloud;
@@ -2454,7 +2431,7 @@ export class GlacierScene {
 
     // Feed live 3D volumetric smoke, sun vector, twilight, cloud shadows & daylight into terrain + 35 km Rockies!
     const shAmt = this.state.showClouds ? Math.max(this.state.cloudLow, this.state.cloudMid) : 0.0;
-    const activeSmoke = this.state.compareClean ? 0.0 : smoke;
+    const activeSmoke = smoke;
     this.terrainUniforms.uSmokeHaze.value = activeSmoke;
     this.terrainUniforms.uDaylight.value = dayFactor;
     this.terrainUniforms.uTwilight.value = twilight;
@@ -2485,7 +2462,7 @@ export class GlacierScene {
 
     this.sunLight.color.copy(sunCol);
     const dayInt = 1.48 + 2.22 * Math.pow(Math.max(swNorm, dayFactor * 0.24), 0.65);
-    this.sunLight.intensity = 0.32 + (dayInt - 0.32) * dayFactor;
+    this.sunLight.intensity=rawEl>0 ? dayInt*dayFactor*(.12+.88*trans)*(1-.74*cloud) : 0;
 
     const clearSky = new THREE.Color(0x9ed4ff);
     const overcastSky = new THREE.Color(0xc8d4e2);
@@ -2508,14 +2485,28 @@ export class GlacierScene {
     const sunPower = dayFactor * (0.38 + 0.62 * swNorm);
     this.cloudUniforms.uSunPower.value = Math.max(0.08, sunPower);
     this.virgaUniforms.uSunPower.value = Math.max(0.12, sunPower);
-    this.mistUniforms.uSunPower.value = Math.max(0.12, sunPower);
+
     this.rainUniforms.uSunPower.value = Math.max(0.14, sunPower);
     this.snowUniforms.uSunPower.value = Math.max(0.18, sunPower);
   }
 
-  flyTo(presetName) {
-    const p = this.presets[presetName];
-    if (!p) return;
+  flyTo(presetName, instant=false) {
+    const p=this.presets[presetName];
+    if (!p)return;
+    this.view=presetName;
+    this.controls.enabled=presetName!=="top";
+    this.controls.enableDamping=false;
+    this.controls.update();
+    this.controls.enableDamping=true;
+    if(instant||presetName==="top"||matchMedia("(prefers-reduced-motion: reduce)").matches){
+      this._camAnim=null;
+      this.camera.position.copy(p.pos);
+      this.controls.target.copy(p.target);
+      this.camera.fov=p.fov;
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+      return;
+    }
     this._camAnim = {
       t: 0,
       dur: 0.85,
@@ -2529,6 +2520,7 @@ export class GlacierScene {
   }
 
   getNorthAngleDeg() {
+    if(this.view==="top")return 0;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     return (Math.atan2(dir.x, -dir.z) * 180) / Math.PI;
@@ -2536,7 +2528,16 @@ export class GlacierScene {
 
   projectLandmark(lm) {
     const v = new THREE.Vector3(lm.x, lm.y0 * this.state.exag + 0.05, lm.z);
-    v.project(this.camera);
+    const camera=this.view==="top"?this.mapCamera:this.camera;
+    if(this.view!=="top"){
+      const a=camera.position;
+      const steps=Math.ceil(a.distanceTo(v)*14);
+      for(let i=1;i<steps;i++){
+        const q=i/steps,x=a.x+(v.x-a.x)*q,z=a.z+(v.z-a.z)*q;
+        if(Math.abs(x)<5.5&&Math.abs(z)<5.5&&this._sampleDemXZ(x,z)*this.state.exag>a.y+(v.y-a.y)*q)return null;
+      }
+    }
+    v.project(camera);
     if (v.z > 1.0 || v.z < -1.0 || v.x < -1.08 || v.x > 1.08 || v.y < -1.08 || v.y > 1.08) return null;
     return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height, depth: v.z };
   }
@@ -2545,13 +2546,16 @@ export class GlacierScene {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.camera.aspect = this.width / Math.max(this.height, 1);
+    const span=5.75*Math.max(1,1/this.camera.aspect);
+    Object.assign(this.mapCamera,{left:-span*this.camera.aspect,right:span*this.camera.aspect,top:span,bottom:-span});
+    this.mapCamera.updateProjectionMatrix();
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.width, this.height, false);
     this.snowUniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2);
   }
 
   capturePNG() {
-    this.renderer.render(this.scene, this.camera);
+    this._paint();
     return this.canvas.toDataURL("image/png");
   }
 
@@ -2572,7 +2576,11 @@ export class GlacierScene {
     }
 
     this.controls.update();
-
+    const eye=this.camera.position;
+    if(Math.max(Math.abs(eye.x),Math.abs(eye.z))<5.5){
+      const floor=this._sampleDemXZ(eye.x,eye.z)*this.state.exag+.0017;
+      if(eye.y<floor){ eye.y=floor; this.camera.lookAt(this.controls.target); }
+    }
     // Keep sky dome centered on camera & smoothly compute multi-scale immersion factor!
     // In Bloc 3D (camera far away): uImmersion = 0 -> pure realistic storm clouds, virga curtains, mist & spindrift!
     // Zoomed in / "Sur le glacier": uImmersion -> 1 -> crisp fast near-field rain streaks & organic fluttering snowflakes!
@@ -2598,7 +2606,7 @@ export class GlacierScene {
     this.sunArcLine.visible = this.state.showSunArc && immersion < 0.72;
 
     const focusPt = this.camera.position.clone().addScaledVector(camDir, Math.min(1.45, camDistTarget * 0.45));
-    this.rainUniforms.uCamFocus.value.copy(focusPt);
+    this.rainUniforms.uCamFocus.value.copy(this.camera.position).addScaledVector(camDir,.012);
     this.snowUniforms.uCamFocus.value.copy(focusPt);
 
     // Seamless 35 km surrounding Rocky Mountains: automatically revealed in Vue Webcam / Sur le glacier / Survol, or when toggled ON!
@@ -2611,16 +2619,21 @@ export class GlacierScene {
       this.floorMesh.visible = targetAlpha < 0.55;
     }
 
-    const windRate = 0.55 + 0.16 * this.state.windSpeed;
-    this.skyUniforms.uTime.value += dt * windRate;
-    this.terrainUniforms.uTime.value += dt * windRate;
-    if (this.ringUniforms) this.ringUniforms.uTime.value += dt * windRate;
-    this.cloudUniforms.uTime.value += dt * (0.45 + 0.12 * this.state.windSpeed);
-    this.virgaUniforms.uTime.value += dt;
-    this.mistUniforms.uTime.value += dt;
-    this.rainUniforms.uTime.value += dt;
-    this.snowUniforms.uTime.value += dt;
-
-    this.renderer.render(this.scene, this.camera);
+    const analytical=this.state.mode===1||this.state.mode===2;
+    const wet=!analytical && this.state.showPrecip && this.state.precipMmH>.02;
+    this.rainLines.visible=wet&&immersion>.01;
+    this.snowPoints.visible=wet&&midVisible>.01;
+    this.virgaMesh.visible=wet;
+    this.cloudGroup.visible=!analytical&&this.state.showClouds&&Math.max(this.state.cloudLow,this.state.cloudMid,this.state.precipMmH)>.01;
+    this.sunGroup.visible=!analytical&&this.view!=="top"&&this.state.showSunArc;
+    if(analytical && this.ringMesh)this.ringMesh.visible=false;
+    for (const u of [this.skyUniforms,this.terrainUniforms,this.ringUniforms,this.cloudUniforms,
+      this.virgaUniforms,this.rainUniforms,this.snowUniforms]) {
+      if(!u)continue;
+      u.uTime.value=this.clock*1.33;
+      if(u.uMist)u.uMist.value=this.state.showClouds ? clamp(((this.state.humidity??65)-83)/17)*this.state.cloudLow*(.12+.52*clamp(this.state.precipMmH/.8)) : 0;
+      if(u.uProfile)u.uProfile.value=this.profile;
+    }
+    this._paint();
   }
 }

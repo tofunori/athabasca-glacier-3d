@@ -12,6 +12,18 @@
 <body>
   <div id="app">
     <canvas id="sceneCanvas"></canvas>
+    <dialog id="analysis" aria-label="Analyse horaire"></dialog>
+    <div id="splitView" hidden>
+      <img alt="Archive Skaping" id="splitPhoto" hidden>
+      <div class="splitLine"></div>
+      <div class="splitBox">
+        <select id="effect" aria-label="Effet retiré à gauche"><option value="deposit">Sans dépôt</option><option value="snow">Sans neige récente</option><option value="smoke">Sans fumée</option><option value="photo">Photo Skaping</option></select>
+        <input id="portion" aria-label="Part de gauche" type="range" min="4" max="96" value="50">
+        <strong>Scène complète</strong>
+        <button class="pill-btn" id="endCompare" aria-label="Fermer">×</button>
+        <small id="splitNote"></small>
+      </div>
+    </div>
     <div id="labelsLayer" aria-hidden="true"></div>
 
     <!-- Loading Overlay -->
@@ -48,7 +60,7 @@
             <span id="epTriggerDot" class="ep-dot amber"></span>
             <span class="ep-trigger-text">
               <strong id="epTriggerTitle">Août 2023 · 17–24</strong>
-              <small id="epTriggerSub">198,6 mg m⁻² · NAS exact</small>
+              <small id="epTriggerSub">198,6 mg m⁻² · RAQDPS</small>
             </span>
             <span class="ep-caret" aria-hidden="true">▾</span>
           </button>
@@ -93,14 +105,14 @@
               <span class="ep-dot"></span>
               <span class="ep-item-body">
                 <strong>21–28 août 2018 <em class="tag-pill">AWS réelle + NAS</em></strong>
-                <small>192 h station sur la glace + RAQDPS exact (143,9 mg m⁻²)</small>
+                <small>192 h station sur la glace + RAQDPS (143,9 mg m⁻²)</small>
               </span>
             </button>
             <div class="ep-sep"></div>
             <button class="ep-item live-item" id="btnLiveWeather" data-episode="live-now" role="option" aria-selected="false">
               <span class="ep-dot live"></span>
               <span class="ep-item-body">
-                <strong>En direct · Athabasca <em class="tag-pill live" id="liveTag">Météo réelle</em></strong>
+                <strong>Météo · Athabasca <em class="tag-pill live" id="liveTag">Prévision</em></strong>
                 <small>Open-Meteo temps réel (hier → demain) : nuages 3 étages, pluie/neige, vent</small>
               </span>
             </button>
@@ -110,11 +122,13 @@
     </header>
 
     <!-- Top-Right Navigation, Scientific Panels & Presentation/Video Controls -->
+    <button class="pill-btn hud-el" id="tools" aria-expanded="false">Vues et outils</button>
     <nav class="hud-top-right hud-el" aria-label="Caméra, outils et présentation">
       <div class="preset-group">
-        <button class="pill-btn active" data-preset="block">Bloc 3D</button>
-        <button class="pill-btn immersion-pill" data-preset="webcam" title="Placer la caméra 3D exactement à l'emplacement GPS de la webcam Skaping">Vue Webcam</button>
-        <button class="pill-btn immersion-pill" data-preset="onglacier" title="Se placer sur la langue du glacier (2 180 m, station AWS)">Sur le glacier</button>
+        <button class="pill-btn" data-preset="block">Bloc 3D</button>
+        <button class="pill-btn" data-preset="webcam" title="Point de vue approximatif">Belvédère</button>
+        <button class="pill-btn" data-preset="onglacier">Glacier</button>
+        <button class="pill-btn" data-preset="field" title="1,7 m au-dessus du modèle de terrain · texture synthétique">Terrain</button>
         <button class="pill-btn" data-preset="flyover">Survol</button>
         <button class="pill-btn" data-preset="top">Carte</button>
       </div>
@@ -151,6 +165,8 @@
 
     <!-- Collapsible Right Settings & Live Weather Lab Drawer -->
     <aside id="settingsDrawer" class="drawer hidden hud-el" aria-label="Réglages 3D et laboratoire météo">
+      <label class="quality">Panache <select id="profile"><option value="0">Vallée</option><option value="1">En altitude</option><option value="2">Diffus</option></select></label>
+      <label class="quality">Qualité du rendu <select id="quality"><option value="economy">Économie</option><option value="balanced" selected>Équilibrée</option><option value="high">Haute</option></select></label>
       <div class="drawer-section">
         <div class="section-label">Couche de surface</div>
         <div class="mode-grid" id="modeGrid">
@@ -202,13 +218,13 @@
         <div class="section-label">Relief &amp; couches visuelles</div>
 
         <label class="slider-row">
-          <span class="slider-head"><span>Exagération verticale</span><strong id="valExag">1,30×</strong></span>
-          <input id="slExag" type="range" min="0.6" max="2.4" step="0.05" value="1.30" />
+          <span class="slider-head"><span>Exagération verticale</span><strong id="valExag">1,00×</strong></span>
+          <input id="slExag" type="range" min="0.6" max="2.4" step="0.05" value="1" />
         </label>
 
         <label class="slider-row">
-          <span class="slider-head"><span>Visibilité assombrissement</span><strong id="valBoost">1,4×</strong></span>
-          <input id="slBoost" type="range" min="0.5" max="4.0" step="0.1" value="1.4" />
+          <span class="slider-head"><span>Visibilité assombrissement</span><strong id="valBoost">1,0×</strong></span>
+          <input id="slBoost" type="range" min="0.5" max="4.0" step="0.1" value="1" />
         </label>
 
         <label class="toggle-row">
@@ -229,11 +245,11 @@
         </label>
         <label class="toggle-row">
           <span>Soleil 3D &amp; trajectoire</span>
-          <input id="chkSunArc" type="checkbox" checked />
+          <input id="chkSunArc" type="checkbox" />
         </label>
         <label class="toggle-row">
           <span>Ligne pluie / neige (Jennings)</span>
-          <input id="chkIsotherm" type="checkbox" checked />
+          <input id="chkIsotherm" type="checkbox" />
         </label>
         <label class="toggle-row">
           <span>Ombres portées du relief</span>
@@ -280,7 +296,7 @@
       </div>
       <div class="webcam-foot">
         <span>Columbia Icefield · Pursuit / Skaping</span>
-        <button id="btnMatchCam" class="wc-match-btn" title="Aligner la caméra 3D sur le point de vue exact de la webcam">Aligner 3D</button>
+        <button id="btnMatchCam" class="wc-match-btn" title="Aligner la caméra 3D sur le point de vue approximatif de la webcam">Aligner 3D</button>
       </div>
       <div id="webcamResizeHandle" class="webcam-resize" title="Glisser pour redimensionner"></div>
     </aside>
@@ -335,13 +351,14 @@
             <button class="ctab" data-metric="sw">SW↓</button>
             <button class="ctab" data-metric="ta">Temp.</button>
           </div>
-          <button id="btnCompare" class="compare-btn" title="Maintenir pour voir le glacier sans dépôt ni neige fraîche (touche B)">
-            Avant
-          </button>
+          <button id="btnAnalysis" class="pill-btn">Analyse</button>
+          <button id="btnCompare" class="pill-btn" aria-pressed="false" title="Comparer (B)">Comparer</button>
+          <button id="story" class="pill-btn primary">Récit · 50 s</button>
         </div>
       </div>
 
       <!-- Clickable Multi-Day Jump Strip -->
+        <div id="scale"></div>
       <div id="dayPills" class="day-pills" aria-label="Sauter à un jour précis"></div>
 
       <!-- Multi-Day Scrubber with Hourly Histogram -->
@@ -387,12 +404,10 @@
           <button id="btnCloseInfo" class="icon-btn" aria-label="Fermer">×</button>
         </div>
         <div class="modal-body">
-          <p><strong>Glacier Athabasca</strong> (<code>RGI2000-v7.0-G-02-12982</code>, 16,15 km², 1 965 – 3 456 m, MNT HD <strong>448×448</strong> ~25 m) entouré d'une couronne Copernicus GLO-30 de <strong>35 × 35 km</strong> (<code>320×320</code>) dans les Rocheuses canadiennes (<code>02-03</code>).</p>
-          <ul>
-            <li><strong>Fumée volumétrique 3D ray-marchée</strong> : intégration volumétrique à 8 pas en espace linéaire (Beer-Lambert + diffusion Mie Henyey-Greenstein + turbulence de vallée advectée par le vent + perspective aérienne Rayleigh), zéro nappe artificielle.</li>
-            <li><strong>Rendu alpin HD</strong> : occlusion ambiante topographique sur 16 azimuts (Sky-View Factor), micro-normales procédurales (strates calcaires, ogives glaciaires, sastrugis neigeux, vagues multi-octaves du lac Sunwapta), diffusion sous-surface de la glace vive, nuages 3D multi-lobes (96 bouffées) avec ombres mobiles et fonte différentielle selon l'exposition sud/nord.</li>
-            <li><strong>Archives horaires exactes NAS (2018 · 2021 · 2023)</strong> : <code>RAQDPS FireWork − noFire</code> (<code>DEC+WEC+DPOM+DSOM+WPOM+WSOM</code>, <code>D002</code>, parité DuckDB ≤ 8×10⁻¹⁶, MDT) + météo ERA5 / AWS 2018 + 720 photos horaires Skaping (Pursuit).</li>
-          </ul>
+          <p>Le relief Copernicus GLO-30 et l’image Sentinel-2 du 5 septembre 2024 servent de fond à tous les épisodes. Les détails fins sont synthétiques. Le belvédère et les photos ne sont pas recalés géométriquement.</p>
+          <p>Les archives de dépôt combinent carbone élémentaire et matière organique. L’onglet Analyse distingue les apports de la fraction encore exposée dans un modèle exploratoire. Le fond neige/glace est un masque d’apparence. Le dépôt n’est pas mesuré pixel par pixel.</p>
+          <p>La météo actuelle vient d’Open-Meteo. Le panache, l’extinction, la neige récente et les ombres sont des représentations simplifiées. Le laboratoire modifie la scène, sans recalculer la série de dépôts.</p>
+          <p>Espace contrôle la lecture, B compare, H masque les outils et Échap revient à la scène. Le comparateur isole un effet visuel à la fois. Les captures 3D excluent la photo et les éléments d’interface.</p>
           <p id="modalProvenance" class="modal-note"></p>
         </div>
       </div>
